@@ -19,11 +19,11 @@ monitoring and every backup proven restorable. For a homelab of three machines o
 - **A server cannot delete or replace its backups**: its SSH key may only run the receiver, which offers "add" and
   nothing else. The store names each backup by its own clock, so a server cannot make one look newer than it is.
 - **Restores are proven**: every day the verifier decrypts every byte of each job's newest backup and runs the
-  project's restore check on the restored files. Retention never removes a job's newest verified backup, so junk
-  uploaded by an attacker cannot push out the last good one.
-- **Nothing is silent**: every run, the store's holdings and every restore check write metrics in the format of
-  [`zapotocnylubos.monitoring`](https://github.com/zapotocnylubos/ansible-role-monitoring), whose BackupFailed and
-  BackupMissed alerts work with no setup.
+  project's restore check on the restored files. Retention never removes a job's newest verified backup, so a flood
+  of junk cannot push out the last good one.
+- **Nothing is silent**: each job's runs, each backup's arrival at the store and each restore check report in the
+  metrics of [`zapotocnylubos.monitoring`](https://github.com/zapotocnylubos/ansible-role-monitoring), whose
+  BackupFailed and BackupMissed alerts cover all three with no setup.
 - **Plain files**: a backup is a `.tar.zst.age` file. With the private key, three standard tools restore it, no
   role, store or database needed.
 - One secret in Vault derives every SSH key; no key is made or copied by hand. Release binaries pinned by checksum,
@@ -123,8 +123,9 @@ upload fails; only a run whose every step succeeded is kept. Files that change w
 read.
 
 **A restore check** gets the restored files in `$RESTORE_DIR` (also its working directory) and exits 0 when they
-are good. It runs as an unprivileged user with no network, nothing writable but its own temporary directory and no
-access to the key, for at most `backup_restore_check_timeout`:
+are good. The archive is extracted and checked as an unprivileged user, so it cannot restore setuid-root files or
+devices, with no network, nothing writable but its own temporary directory and no access to the key, for at most
+`backup_restore_check_timeout`:
 
 ```sh
 #!/bin/sh
@@ -184,7 +185,9 @@ wipe the copy either, and set the provider's own lifecycle rule to expire old fi
 - S3: a policy with `s3:PutObject` and `s3:ListBucket` only, with versioning or Object Lock and a lifecycle rule.
 
 **Quotas.** `backup_quota` on the store applies to every client; a client's own `backup_quota` overrides it. The
-store refuses an upload that would go over, and the run fails and is reported.
+store refuses an upload that would go over, and the run fails and is reported. A client's uploads go one at a time,
+so parallel ones cannot share out its quota, and an upload that never finished counts for up to an hour. The store
+also refuses uploads of jobs the inventory does not list for the client, and uploads too small to be a backup.
 
 **A large dataset.** Every run is a full archive, so give big, slowly changing data a weekly `schedule`.
 
@@ -194,18 +197,21 @@ every key. Changing the age keys affects new backups only; keep old identities a
 
 ## What it reports
 
-All three parts write to `/var/lib/monitoring/textfile`, which the monitoring role's agent reads.
+All three parts write to `/var/lib/monitoring/textfile`, which the monitoring role's agent reads. Everything that
+can fail reports in its contract, `backup_last_run_success`, `backup_last_run_timestamp_seconds` and
+`backup_last_success_timestamp_seconds` with a `backup` label, so BackupFailed and BackupMissed fire for it:
 
-| Metric | From | Labels |
+| `backup` label | From | Fails when |
 | --- | --- | --- |
-| `backup_last_run_success`, `backup_last_run_timestamp_seconds`, `backup_last_success_timestamp_seconds`, `backup_last_size_bytes` | client | `backup` (the job) |
-| the same three, for `backup="store-retention"` and `backup="offsite"` | store | `backup` |
-| `backup_store_newest_timestamp_seconds`, `backup_store_bytes`, `backup_store_files` | store | `client`, `backup` |
-| `backup_store_used_bytes`, `backup_store_quota_bytes` | store | `client` |
-| `backup_restore_check_last_run_success`, `..._last_run_timestamp_seconds`, `..._last_success_timestamp_seconds` | verifier | `client`, `backup` |
+| `<job>` | client | a run fails (also reports `backup_last_size_bytes`) |
+| `stored/<client>/<job>` | store | no backup of the job has arrived for a day (success time only) |
+| `restore/<client>/<job>` | verifier | the newest backup does not restore, or there is none |
+| `store-retention`, `offsite` | store | the store's upkeep or the off-site copy fails |
 
-The client's own report says a run succeeded; the store's newest timestamp says the backup arrived, which a
-compromised client cannot fake. A job the inventory expects but the store has nothing for reports 0.
+The store also reports `backup_store_newest_timestamp_seconds`, `backup_store_bytes` and `backup_store_files` per
+`client` and `backup`, and `backup_store_used_bytes` and `backup_store_quota_bytes` per `client`, for dashboards.
+A client's own report says a run succeeded; the store's says the backup arrived, which a compromised client cannot
+fake.
 
 ## Sizing
 
@@ -216,13 +222,20 @@ gigabytes; larger, slowly changing data wants a weekly schedule.
 ## Good to know
 
 - **A run that fails** is reported and tried again at its next schedule. An upload cut off midway is never kept.
-- **Backups made after a server is taken over** cannot be trusted: anyone with the public key can make a valid one.
-  Older ones stay safe.
+- **Backups made after a server is taken over** cannot be trusted: anyone with the public key can make a valid one,
+  which passes the verifier. Older ones stay safe for `backup_retention_days`, so notice a takeover within that time.
+- **A crafted backup** that expands to far more than its stored size (over 1000 times) fails its check instead of
+  filling the verifier's disk.
 - **The store's SSH** must accept public keys for the `backup-store` user; check `AllowUsers` or `AllowGroups` if you
   set them.
 - **The verifier needs the store's data on its disk** briefly for jobs with a restore check: the job's size, in
   `/var/lib/backup-verifier`.
-- **Removing a job** from `backup_jobs` removes its timer, settings and metrics; its backups age out on the store.
+- **Removing a job** from `backup_jobs` removes its timer, settings and metrics, and once the store is applied its
+  backups age out after `backup_retention_days`, the newest ones too. The same holds for a removed client.
+- **Turning a part off** (`backup_client: false` and so on) leaves what it installed in place; remove its timers by
+  hand.
+- **A job's dump** is in the clear in `/var/lib/backup/<job>` while it runs, readable by root only, and removed
+  when the run ends.
 
 ## Keeping it current
 

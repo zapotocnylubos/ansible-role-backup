@@ -52,14 +52,17 @@
   failed_when: false
 
 # A verifier that cannot decrypt anything would otherwise only show as a failed check every night.
-- name: Check that the backups are encrypted to the identity
+- name: Check that every client encrypts to the identity
   when: not (ansible_check_mode and backup_identity_recipient.rc != 0)
+  vars:
+    recipient: "{{ backup_identity_recipient.stdout | trim }}"
+    unreadable: "{{ _backup_clients | rejectattr('recipients', 'contains', recipient) | map(attribute='inventory_name') | list }}"
   ansible.builtin.assert:
     that:
-      - backup_identity_recipient.stdout | trim in backup_age_recipients
+      - unreadable | length == 0
     fail_msg: >-
-      The public key of backup_age_identity ({{ backup_identity_recipient.stdout | trim | truncate(40) }}) is not
-      in backup_age_recipients, so the verifier could not decrypt any backup.
+      The public key of backup_age_identity ({{ recipient | truncate(40) }}) is not in the backup_age_recipients of
+      {{ unreadable | join(', ') }}, so the verifier could not decrypt their backups.
     quiet: true
 
 - name: Write the verifier's key

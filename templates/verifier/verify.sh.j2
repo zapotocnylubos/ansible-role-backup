@@ -1,85 +1,103 @@
 #!/bin/bash
 # {{ ansible_managed }}
-# Proves each job's newest backup can be restored. It decrypts and decompresses every byte, lists the archive
-# (age and zstd authenticate the whole stream, so a damaged or truncated backup fails), and runs the project's
-# restore check, if it has one, on the extracted files in a sandbox. A backup that passes is marked verified on
-# the store, which retention then never removes while it is the newest verified one.
+# Proves each job's newest backup can be restored. It decrypts and decompresses every byte and lists the archive
+# (age and zstd authenticate the whole stream, so a damaged or truncated backup fails); for a job with a restore
+# check it extracts the archive and runs the check on it, both in a sandbox as an unprivileged user. A backup that
+# passes is marked verified on the store, which retention then never removes while it is the newest verified one.
+# Each job reports as backup="restore/<client>/<job>" in the monitoring role's contract, so its alerts cover it.
 set -uo pipefail
+export LC_ALL=C
 # shellcheck source=/usr/local/lib/backup/metrics.sh
 source {{ _backup_lib }}/metrics.sh
 
 expected=/etc/backup/expected # label job, one per line
 checks={{ _backup_lib }}/restore-checks
 scratch=/var/lib/backup-verifier/restore
+metrics=backup-restore.prom
 age={{ _backup_age }}
+# A backup may expand to at most this many times its stored size, so a crafted one cannot fill the disk or run for
+# days. Real data compresses far less.
+max_ratio=1000
 
-# Never reads stdin, which carries the list of jobs being checked.
 store() {
   {{ _backup_ssh }} -n -i /etc/backup/verifier_key backup-store@{{ _backup_store_address }} "$@"
 }
 
-started=$(date +%s)
+# As the unprivileged backup-check user, which cannot create device nodes or setuid-root files from an archive,
+# without network and without access to the identity.
+sandbox() { # property... command...
+  systemd-run --quiet --wait --pipe --collect --uid=backup-check --gid=backup-check \
+    --property=PrivateNetwork=yes --property=ProtectSystem=strict \
+    --property=ProtectHome=yes --property=PrivateTmp=yes --property=NoNewPrivileges=yes \
+    --property=InaccessiblePaths=/etc/backup --property=RuntimeMaxSec={{ backup_restore_check_timeout }} "$@"
+}
+
+# The decrypted, decompressed archive of a backup, cut off (and so failing) past the limit.
+fetch() { # label job name limit
+  store get "$1" "$2" "$3" | "$age" -d -i /etc/backup/identity.txt | zstd -dq | head -c "$4"
+}
+
+verify() { # label job name bytes
+  local label=$1 job=$2 name=$3 limit=$(($4 * max_ratio)) check=$checks/$1/$2 free
+  if [[ ! -x $check ]]; then
+    fetch "$label" "$job" "$name" "$limit" | tar -t >/dev/null
+    return
+  fi
+  rm -rf "$scratch" && install -d -o backup-check -g backup-check -m 0700 "$scratch" || return
+  free=$(($(df --output=avail -B1 "$scratch" | tail -n 1) * 8 / 10))
+  ((free < limit)) && limit=$free
+  fetch "$label" "$job" "$name" "$limit" |
+    sandbox --property=ReadWritePaths="$scratch" tar -x --no-same-owner --no-same-permissions -C "$scratch" ||
+    return
+  sandbox --property=ReadOnlyPaths="$scratch" --working-directory="$scratch" --setenv=RESTORE_DIR="$scratch" \
+    "$check" </dev/null
+}
+
+declare -A ok=() ran=() succeeded=()
+if [[ -f $backup_textfile/$metrics ]]; then
+  while read -r job value; do
+    succeeded[$job]=$value
+  done < <(sed -n 's/^backup_last_success_timestamp_seconds{backup="\(.*\)"} \([0-9]*\)$/\1 \2/p' \
+    "$backup_textfile/$metrics")
+fi
+
+write_metrics() {
+  local job
+  {
+    echo "# TYPE backup_last_run_success gauge"
+    echo "# TYPE backup_last_run_timestamp_seconds gauge"
+    echo "# TYPE backup_last_success_timestamp_seconds gauge"
+    for job in "${!ran[@]}"; do
+      echo "backup_last_run_success{backup=\"$job\"} ${ok[$job]}"
+      echo "backup_last_run_timestamp_seconds{backup=\"$job\"} ${ran[$job]}"
+      echo "backup_last_success_timestamp_seconds{backup=\"$job\"} ${succeeded[$job]:-0}"
+    done
+  } | backup_write_metrics "$metrics"
+}
+
 if ! listing=$(store list); then
   echo "backup-verify: cannot list the store" >&2
   listing=""
-  store_down=1
-else
-  store_down=0
 fi
 
-declare -A results=() succeeded=()
-previous=$backup_textfile/backup-restore-check.prom
-if [[ -f $previous ]]; then
-  while read -r key value; do
-    succeeded[$key]=$value
-  done < <(sed -n 's/^backup_restore_check_last_success_timestamp_seconds{\(.*\)} \([0-9]*\)$/\1 \2/p' "$previous")
-fi
-
-verify() { # label job name
-  local label=$1 job=$2 name=$3 check=$checks/$1/$2
-  if [[ ! -x $check ]]; then
-    store get "$label" "$job" "$name" | "$age" -d -i /etc/backup/identity.txt | zstd -dq | tar -t >/dev/null
-    return
-  fi
-  rm -rf "$scratch" && mkdir -p "$scratch" || return
-  store get "$label" "$job" "$name" | "$age" -d -i /etc/backup/identity.txt | zstd -dq |
-    tar -x --no-same-owner -C "$scratch" || return
-  chmod -R a+rX "$scratch"
-  # The project's script runs as an unprivileged user on the restored files only: no network, no identity, nothing
-  # writable but its own temporary directory.
-  systemd-run --quiet --wait --pipe --collect --uid=backup-check --gid=backup-check --property=PrivateNetwork=yes \
-    --property=ProtectSystem=strict --property=ProtectHome=yes --property=PrivateTmp=yes \
-    --property=NoNewPrivileges=yes --property=ReadOnlyPaths="$scratch" \
-    --property=InaccessiblePaths=/etc/backup --property=RuntimeMaxSec={{ backup_restore_check_timeout }} \
-    --working-directory="$scratch" --setenv=RESTORE_DIR="$scratch" "$check"
-}
-
-while read -r label job; do
-  key="client=\"$label\",backup=\"$job\""
-  newest=$(awk -v l="$label" -v j="$job" '$1 == l && $2 == j { print $3 }' <<<"$listing" | sort | tail -n 1)
-  if ((store_down)) || [[ -z $newest ]]; then
+# The list is read on its own descriptor, so nothing a check or ssh reads can take from it.
+while read -r -u 3 label job; do
+  key=restore/$label/$job
+  ran[$key]=$(date +%s)
+  ok[$key]=0
+  newest="" bytes=""
+  read -r newest bytes < <(awk -v l="$label" -v j="$job" '$1 == l && $2 == j { print $3, $5 }' <<<"$listing" |
+    sort | tail -n 1)
+  if [[ -z ${newest:-} ]]; then
     echo "backup-verify: $label/$job has no backup to check" >&2
-    results[$key]=0
-    continue
-  fi
-  if verify "$label" "$job" "$newest"; then
+  elif verify "$label" "$job" "$newest" "$bytes" && store mark "$label" "$job" "$newest"; then
     echo "backup-verify: $label/$job/$newest restores"
-    store mark "$label" "$job" "$newest" && results[$key]=1 || results[$key]=0
-    succeeded[$key]=$started
+    ok[$key]=1
+    succeeded[$key]=${ran[$key]}
   else
-    echo "backup-verify: $label/$job/$newest does NOT restore" >&2
-    results[$key]=0
+    echo "backup-verify: $label/$job/$newest does NOT restore (damaged, too large, or its check failed)" >&2
   fi
   rm -rf "$scratch"
-done <"$expected"
-
-{
-  echo "# TYPE backup_restore_check_last_run_success gauge"
-  echo "# TYPE backup_restore_check_last_run_timestamp_seconds gauge"
-  echo "# TYPE backup_restore_check_last_success_timestamp_seconds gauge"
-  for key in "${!results[@]}"; do
-    echo "backup_restore_check_last_run_success{$key} ${results[$key]}"
-    echo "backup_restore_check_last_run_timestamp_seconds{$key} $started"
-    echo "backup_restore_check_last_success_timestamp_seconds{$key} ${succeeded[$key]:-0}"
-  done
-} | backup_write_metrics backup-restore-check.prom
+  write_metrics
+done 3<"$expected"
+write_metrics

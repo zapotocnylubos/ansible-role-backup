@@ -3,13 +3,17 @@
 # The only thing a key of the backup user can run (forced by authorized_keys), and so the store's whole interface:
 #   client <label>: put <job> (stdin is the backup)  |  commit <job> <id>
 #   verifier:       list  |  get <label> <job> <name>  |  mark <label> <job> <name>
-# A client can add backups and nothing else: it cannot read, list, replace or delete one. Names and times are the
-# store's, so a client cannot make a backup look newer than it is.
+# A client can add backups of its configured jobs and nothing else: it cannot read, list, replace or delete one.
+# Names and times are the store's, so a client cannot make a backup look newer than it is.
 set -euo pipefail
+export LC_ALL=C
 umask 027
 
 data={{ backup_store_dir }}/data
-clients=/etc/backup/clients
+clients=/etc/backup/clients # label quota job,job,...
+# Smaller than any age file, so empty or cut-short uploads are refused.
+min_bytes=200
+max_unfinished=4
 
 die() {
   echo "backup-receive: $*" >&2
@@ -18,7 +22,7 @@ die() {
 
 job_re='{{ _backup_job_pattern }}'
 label_re='{{ _backup_label_pattern }}'
-name_re='^[0-9]{8}T[0-9]{6}Z(-[0-9]+)?\.tar\.zst\.age$'
+name_re='^[0-9]{8}T[0-9]{6}Z(_[0-9]{2})?\.tar\.zst\.age$'
 id_re='^[0-9a-f]{16}$'
 
 read -r -a request <<<"${SSH_ORIGINAL_COMMAND:-}"
@@ -33,24 +37,35 @@ check() { # value pattern what
   [[ $1 =~ $2 ]] || die "invalid $3"
 }
 
+# One upload or commit at a time per client, so its quota is checked against everything it has written.
+lock() { # label
+  exec 9>"$data/.lock-$1"
+  flock -w 3600 9 || die "another upload of this client is still running"
+}
+
 case ${1:-} in
 client)
   label=${2:-}
   check "$label" "$label_re" label
+  read -r quota jobs < <(awk -v l="$label" '$1 == l { print $2, $3 }' "$clients")
+  [[ ${quota:-} =~ ^[0-9]+$ ]] || die "unknown client"
   case $verb in
   put)
     [[ $(count "${request[@]}") -eq 2 ]] || die "usage: put <job>"
     job=${request[1]}
     check "$job" "$job_re" job
+    [[ ",$jobs," == *",$job,"* ]] || die "job $job is not configured for this client"
+    lock "$label"
     dir=$data/$label/$job
     mkdir -p "$dir"
+    find "$data/$label" -mindepth 2 -maxdepth 2 -name '.partial-*' -mmin +60 -delete
+    (($(find "$data/$label" -mindepth 2 -maxdepth 2 -name '.partial-*' | wc -l) < max_unfinished)) ||
+      die "too many unfinished uploads"
     id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
     partial=$dir/.partial-$id
-    quota=$(awk -v l="$label" '$1 == l { print $2 }' "$clients")
-    [[ $quota =~ ^[0-9]+$ ]] || die "unknown client"
     if ((quota > 0)); then
-      used=$(du -sb "$data/$label" | cut -f1)
-      remaining=$((quota - used))
+      used=$(du -sb "$data/$label" 2>/dev/null | cut -f1 || true)
+      remaining=$((quota - ${used:-0}))
       ((remaining > 0)) || die "quota of $quota bytes used up"
       # One byte more than allowed tells a full quota from a backup that fits exactly.
       head -c $((remaining + 1)) >"$partial"
@@ -61,7 +76,12 @@ client)
     else
       cat >"$partial"
     fi
-    echo "$id $(stat -c %s "$partial")"
+    size=$(stat -c %s "$partial")
+    if ((size < min_bytes)); then
+      rm -f "$partial"
+      die "upload of $size bytes is too small to be a backup"
+    fi
+    echo "$id $size"
     ;;
   commit)
     [[ $(count "${request[@]}") -eq 3 ]] || die "usage: commit <job> <id>"
@@ -69,17 +89,19 @@ client)
     id=${request[2]}
     check "$job" "$job_re" job
     check "$id" "$id_re" id
+    lock "$label"
     dir=$data/$label/$job
     partial=$dir/.partial-$id
     [[ -f $partial ]] || die "no such upload"
-    name=$(date -u +%Y%m%dT%H%M%SZ)
-    target=$dir/$name.tar.zst.age
-    n=1
-    # A hard link never replaces an existing file, so two commits in one second cannot overwrite each other.
-    until ln "$partial" "$target" 2>/dev/null; do
-      target=$dir/$name-$n.tar.zst.age
-      n=$((n + 1))
+    base=$dir/$(date -u +%Y%m%dT%H%M%SZ)
+    # A hard link never replaces an existing file. Names in the same second get _01 to _99, which sort after it.
+    target=$base.tar.zst.age
+    for n in $(seq -w 1 99); do
+      ln "$partial" "$target" 2>/dev/null && break
+      [[ -e $target ]] || die "cannot store the upload"
+      target=${base}_$n.tar.zst.age
     done
+    [[ $(stat -c %h "$partial") -eq 2 ]] || die "too many uploads in one second"
     rm -f "$partial"
     basename "$target"
     ;;
@@ -90,12 +112,12 @@ verifier)
   case $verb in
   list)
     [[ $(count "${request[@]}") -eq 1 ]] || die "usage: list"
-    # label job name verified(0/1)
+    # label job name verified(0/1) bytes
     cd "$data"
     for file in */*/*.tar.zst.age; do
       [[ -f $file ]] || continue
       IFS=/ read -r label job name <<<"$file"
-      echo "$label $job $name $([[ -f $file.verified ]] && echo 1 || echo 0)"
+      echo "$label $job $name $([[ -f $file.verified ]] && echo 1 || echo 0) $(stat -c %s "$file")"
     done
     ;;
   get | mark)

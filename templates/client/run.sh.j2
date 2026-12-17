@@ -26,7 +26,8 @@ report() {
 backup_last_size_bytes{backup="$job"} $size
 METRICS
 }
-trap 'report 0' EXIT
+# On every exit the dump, the data in the clear, goes.
+trap 'rm -rf "$BACKUP_DIR"; report 0' EXIT
 
 store() {
   {{ _backup_ssh }} -i /etc/backup/client_key backup-store@{{ _backup_store_address }} "$@"
@@ -36,7 +37,7 @@ rm -rf "$BACKUP_DIR"
 mkdir -p "$BACKUP_DIR"
 if [[ -n $COMMAND ]]; then
   echo "backup: running $COMMAND"
-  bash -c "$COMMAND"
+  bash -euo pipefail -c "$COMMAND"
 fi
 
 # What the command wrote appears in the archive under dump/, the paths under their own names.
@@ -58,6 +59,6 @@ read -r id bytes <<<"$answer"
 name=$(store commit "$job" "$id")
 size=$bytes
 echo "backup: stored $name ($bytes bytes)"
-rm -rf "$BACKUP_DIR"
 trap - EXIT
+rm -rf "$BACKUP_DIR"
 report 1

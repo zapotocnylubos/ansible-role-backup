@@ -5,6 +5,7 @@
 #   backup-fetch <client> <job> [name]   the newest backup of the job, or the named one
 #   backup-fetch web1 db | tar -x -C /tmp/restore
 set -euo pipefail
+export LC_ALL=C
 
 store() {
   {{ _backup_ssh }} -i /etc/backup/verifier_key backup-store@{{ _backup_store_address }} "$@"

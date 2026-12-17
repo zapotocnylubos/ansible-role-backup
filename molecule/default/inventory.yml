@@ -26,9 +26,11 @@ all:
           paths: [/srv/app/files]
           exclude: ["*.tmp"]
         - name: db
-          command: printf 'molecule-db-row\n' > "$BACKUP_DIR/db.sql"
+          # A setuid-root file too, which the verifier must not restore as one.
+          command: printf 'molecule-db-row\n' > "$BACKUP_DIR/db.sql" && install -m 4755 /bin/true "$BACKUP_DIR/suid"
           restore_check: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/restore-check-db.sh"
+        # Fails inside a pipe, which must fail the job.
         - name: broken
-          command: "false"
+          command: false | cat > "$BACKUP_DIR/never.txt"
         - name: big
           command: head -c 3000000 /dev/urandom > "$BACKUP_DIR/random.bin"

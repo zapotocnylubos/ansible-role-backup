@@ -2,6 +2,8 @@
 [Unit]
 Description={{ item.description }}
 Documentation=https://github.com/zapotocnylubos/ansible-role-backup
+# No start limit, so a run by hand always starts.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -12,6 +14,10 @@ ProtectSystem=strict
 ReadWritePaths={{ item.writes | join(' ') }}
 {% if item.state is defined %}
 StateDirectory={{ item.state }}
+StateDirectoryMode={{ item.state_mode | default('0700') }}
+{% endif %}
+{% if item.runtime is defined %}
+TimeoutStartSec={{ item.runtime }}
 {% endif %}
 {% if item.cache is defined %}
 CacheDirectory={{ item.cache }}

@@ -10,7 +10,10 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart={{ _backup_lib }}/run %i
+# The dump is the data in the clear until it is encrypted: readable by root only.
 StateDirectory=backup/%i
+StateDirectoryMode=0700
+UMask=0077
 Nice=19
 IOSchedulingClass=idle
 ProtectSystem=full

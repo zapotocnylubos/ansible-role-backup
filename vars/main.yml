@@ -33,6 +33,7 @@ _backup_clients: >-
                           else ((secret | backup_derived_key('client:' ~ label)).public if secret | length >= 32 else ''),
             'quota': hostvars[h].backup_quota | default(backup_quota) | int,
             'jobs': hostvars[h].backup_jobs | default([]),
+            'recipients': hostvars[h].backup_age_recipients | default([]),
           }) -%}
   {%-   endif -%}
   {%- endfor -%}
@@ -95,4 +96,7 @@ _backup_verify_unit:
   schedule: "{{ backup_verify_schedule }}"
   delay: 1h
   writes: ["{{ _backup_textfile_dir }}"]
+  # Traversable, so the unprivileged restore check reaches its own directory inside.
   state: backup-verifier
+  state_mode: "0711"
+  runtime: 20h

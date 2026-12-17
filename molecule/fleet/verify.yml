@@ -51,8 +51,8 @@
       ansible.builtin.shell: |
         set -euo pipefail
         for client in debian12 debian13; do
-          grep -qx "backup_restore_check_last_run_success{client=\"$client\",backup=\"etc\"} 1" \
-            /var/lib/monitoring/textfile/backup-restore-check.prom
+          grep -qx "backup_last_run_success{backup=\"restore/$client/etc\"} 1" \
+            /var/lib/monitoring/textfile/backup-restore.prom
         done
       args:
         executable: /bin/bash
