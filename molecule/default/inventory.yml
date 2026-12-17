@@ -3,11 +3,11 @@
 all:
   vars:
     backup_secret: molecule-secret-not-for-production-0123456789
-    keys: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/molecule/keys"
+    molecule_keys: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/molecule/keys"
     # Post-quantum keys, age-keygen's default.
     backup_age_recipients:
-      - "{{ lookup('ansible.builtin.file', keys ~ '/pq-offline.pub') }}"
-      - "{{ lookup('ansible.builtin.file', keys ~ '/pq-verifier.pub') }}"
+      - "{{ lookup('ansible.builtin.file', molecule_keys ~ '/pq-offline.pub') }}"
+      - "{{ lookup('ansible.builtin.file', molecule_keys ~ '/pq-verifier.pub') }}"
   hosts:
     instance:
       ansible_connection: local
@@ -15,7 +15,7 @@ all:
       backup_verifier: true
       backup_client: true
       backup_store_host: 127.0.0.1
-      backup_age_identity: "{{ lookup('ansible.builtin.file', keys ~ '/pq-verifier.key') }}"
+      backup_age_identity: "{{ lookup('ansible.builtin.file', molecule_keys ~ '/pq-verifier.key') }}"
       # Room for the small jobs, not for `big`.
       backup_quota: 1000000
       backup_offsite:
@@ -32,5 +32,8 @@ all:
         # Fails inside a pipe, which must fail the job.
         - name: broken
           command: false | cat > "$BACKUP_DIR/never.txt"
+        # Named like the store's own metrics, which it must not overwrite.
+        - name: store
+          paths: [/srv/app/files]
         - name: big
           command: head -c 3000000 /dev/urandom > "$BACKUP_DIR/random.bin"

@@ -58,6 +58,8 @@ _backup_client_keypair: >-
   {{ (backup_client_key | backup_key_from_private) if backup_client_key | length > 0
      else (backup_secret | backup_derived_key('client:' ~ backup_host_label)) }}
 _backup_verifier_keypair: "{{ backup_secret | backup_derived_key('verifier') }}"
+# The identity alone, also when pasted with the comment lines age-keygen writes above it.
+_backup_identity: "{{ backup_age_identity | regex_search('AGE-SECRET-KEY-[-0-9A-Z]+') | default('', true) }}"
 
 # How every client and the verifier reach the store.
 _backup_ssh: >-

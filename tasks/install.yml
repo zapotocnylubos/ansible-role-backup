@@ -41,8 +41,11 @@
         owner: root
         group: root
         mode: "0755"
+      register: backup_tool_directory
 
+    # In check mode on a new host the directory does not exist yet.
     - name: Download {{ backup_tool }}
+      when: not (ansible_check_mode and backup_tool_directory is changed)
       ansible.builtin.get_url:
         url: "{{ url }}"
         dest: "{{ directory }}/{{ archive }}"
@@ -53,7 +56,7 @@
       register: backup_download
 
     - name: Unpack age
-      when: backup_tool == 'age' and not (ansible_check_mode and backup_download is changed)
+      when: backup_tool == 'age' and not (ansible_check_mode and (backup_download is changed or backup_download is skipped))
       ansible.builtin.unarchive:
         src: "{{ directory }}/{{ archive }}"
         dest: "{{ directory }}"
@@ -66,7 +69,7 @@
 
     # unarchive cannot check a zip unpacked without its top directory.
     - name: Unpack rclone  # noqa: command-instead-of-module
-      when: backup_tool == 'rclone' and not (ansible_check_mode and backup_download is changed)
+      when: backup_tool == 'rclone' and not (ansible_check_mode and (backup_download is changed or backup_download is skipped))
       ansible.builtin.command:
         cmd: unzip -o -j {{ archive }} {{ archive | replace('.zip', '') }}/rclone
         chdir: "{{ directory }}"

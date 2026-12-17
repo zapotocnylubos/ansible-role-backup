@@ -5,8 +5,11 @@
     src: /etc/ssh/ssh_host_ed25519_key.pub
   delegate_to: "{{ _backup_store_inventory_host }}"
   register: backup_store_host_key
+  # In check mode on a new store, its SSH server and so its key do not exist yet.
+  failed_when: backup_store_host_key is failed and not ansible_check_mode
 
 - name: Pin the store's host key
+  when: backup_store_host_key.content is defined
   ansible.builtin.copy:
     content: "{{ _backup_store_known_name }} {{ (backup_store_host_key.content | b64decode).split()[:2] | join(' ') }}\n"
     dest: /etc/backup/known_hosts

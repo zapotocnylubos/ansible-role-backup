@@ -40,8 +40,9 @@ simple and robust, at the cost of storage (see [Sizing](#sizing)).
 
 - Debian 12 or 13, or Ubuntu 24.04, on every host. No Docker.
 - The store reachable from every client and the verifier on SSH, over a VPN or an allowed address.
-- age keys, made once with `age-keygen` (age 1.3 or newer makes post-quantum keys, the default):
-  one kept offline, for disasters, and one for the verifier.
+- age keys, made once with `age-keygen` from [age 1.3 or newer](https://github.com/FiloSottile/age/releases),
+  which makes post-quantum keys by default (distributions ship older versions that cannot read them): one kept
+  offline, for disasters, and one for the verifier.
 
 ## Install
 
@@ -73,7 +74,8 @@ backup_age_recipients:
 # host_vars/backup.yml: one host is the store, and here the verifier too
 backup_store: true
 backup_verifier: true
-backup_age_identity: "{{ vault_backup_verifier_key }}"   # AGE-SECRET-KEY-...
+backup_age_identity: "{{ vault_backup_verifier_key }}"   # the key file age-keygen wrote
+backup_quota: 50000000000                                 # 50 GB per server, so none can fill the store
 backup_offsite:
   type: b2
   account: "{{ vault_b2_key_id }}"
@@ -114,7 +116,7 @@ another host (`backup_verifier: true` there, with the same `backup_age_identity`
 | `name`          | Lowercase letters, digits and dashes; unique on the host.                                  |
 | `paths`         | Absolute paths, archived with their names, owners and permissions, staying on one filesystem. |
 | `exclude`       | tar patterns to leave out, such as `"*.tmp"`.                                              |
-| `command`       | Run first, as root; it writes what it dumps into `$BACKUP_DIR`, which lands in the archive under `dump/`. |
+| `command`       | Run first, as root, by bash with `-euo pipefail`; it writes what it dumps into `$BACKUP_DIR`, which lands in the archive under `dump/`. It cannot write `/usr`, `/boot` or `/etc`, and has its own `/tmp`. |
 | `restore_check` | A script on the controller (never on the server), run by the verifier on the restored files. |
 | `schedule`      | A systemd OnCalendar; `backup_schedule` (daily) if unset. Runs are spread by up to an hour.  |
 
@@ -158,17 +160,21 @@ The ones you are most likely to change. Every option is in [`defaults/main.yml`]
 
 ## Restoring
 
-On the verifier, `backup-fetch` lists the backups and writes one, decrypted, as a tar stream:
+On the verifier, as root, `backup-fetch` lists the backups and writes one, decrypted, as a tar stream:
 
 ```sh
-backup-fetch                                  # every backup: client, job, name, verified
+backup-fetch                                  # every backup: client, job, name, verified, bytes
+mkdir -p /tmp/restore
 backup-fetch shop db | tar -x -C /tmp/restore # the newest backup of shop's db job
 backup-fetch shop db 20261217T020512Z.tar.zst.age | tar -t
 ```
 
-**When everything else is gone**, a backup file from the store or the off-site copy and the offline key are enough:
+**When everything else is gone**, a backup file from the store or the off-site copy, the offline key and
+[age 1.3 or newer](https://github.com/FiloSottile/age/releases) are enough (the role puts it on the verifier's
+PATH):
 
 ```sh
+mkdir -p /tmp/restore
 age -d -i offline.key < 20261217T020512Z.tar.zst.age | zstd -d | tar -x -C /tmp/restore
 ```
 
@@ -182,14 +188,17 @@ attacker, stays off-site. Give it a key that can write and list but not delete, 
 wipe the copy either, and set the provider's own lifecycle rule to expire old files:
 
 - Backblaze B2: an application key with `listFiles` and `writeFiles` on the bucket, and a lifecycle rule.
-- S3: a policy with `s3:PutObject` and `s3:ListBucket` only, with versioning or Object Lock and a lifecycle rule.
+- S3: a policy with `s3:PutObject` and `s3:ListBucket` only, with versioning or Object Lock and a lifecycle rule,
+  and `no_check_bucket: true` in `backup_offsite` so that rclone does not try to create the bucket.
 
 **Quotas.** `backup_quota` on the store applies to every client; a client's own `backup_quota` overrides it. The
 store refuses an upload that would go over, and the run fails and is reported. A client's uploads go one at a time,
 so parallel ones cannot share out its quota, and an upload that never finished counts for up to an hour. The store
 also refuses uploads of jobs the inventory does not list for the client, and uploads too small to be a backup.
 
-**A large dataset.** Every run is a full archive, so give big, slowly changing data a weekly `schedule`.
+**A large dataset.** Every run is a full archive, so big, slowly changing data may want a weekly `schedule`. The
+monitoring role's BackupMissed expects a success every day (`monitoring_backup_max_age`, 26 hours, one value for
+every backup), so a weekly job needs it raised there.
 
 **Replacing one server's key**, as when it was taken over: give it its own `backup_client_key` (an unencrypted
 ed25519 key from `ssh-keygen -t ed25519`, in Vault) and apply it and the store. Changing `backup_secret` replaces
@@ -224,6 +233,9 @@ gigabytes; larger, slowly changing data wants a weekly schedule.
 - **A run that fails** is reported and tried again at its next schedule. An upload cut off midway is never kept.
 - **Backups made after a server is taken over** cannot be trusted: anyone with the public key can make a valid one,
   which passes the verifier. Older ones stay safe for `backup_retention_days`, so notice a takeover within that time.
+- **The verifier's key can mark a backup verified** besides reading; it cannot add, change or delete one.
+- **Check mode** works on a configured fleet; on a new host it fails until the first real run has installed
+  `python3-apt`.
 - **A crafted backup** that expands to far more than its stored size (over 1000 times) fails its check instead of
   filling the verifier's disk.
 - **The store's SSH** must accept public keys for the `backup-store` user; check `AllowUsers` or `AllowGroups` if you

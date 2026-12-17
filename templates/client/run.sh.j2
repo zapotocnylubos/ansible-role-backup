@@ -21,7 +21,8 @@ started=$(date +%s)
 size=0
 
 report() {
-  backup_report "$job" "$1" "$started" <<METRICS
+  # Its own prefix, so no job name can collide with the store's or the verifier's files.
+  backup_report "backup-job-$job.prom" "$job" "$1" "$started" <<METRICS
 # TYPE backup_last_size_bytes gauge
 backup_last_size_bytes{backup="$job"} $size
 METRICS

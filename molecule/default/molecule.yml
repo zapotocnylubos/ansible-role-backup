@@ -22,6 +22,8 @@ scenario:
   test_sequence:
     - syntax
     - prepare
+    # Check mode on the fresh host, before anything is installed.
+    - check
     - converge
     - idempotence
     - verify

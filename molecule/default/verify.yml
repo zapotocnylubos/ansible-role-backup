@@ -10,7 +10,7 @@
       ssh -o BatchMode=yes -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/backup/known_hosts
       -o HostKeyAlgorithms=ssh-ed25519
     as_client: "{{ ssh }} -i /etc/backup/client_key backup-store@127.0.0.1"
-    keys: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/molecule/keys"
+    molecule_keys: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/molecule/keys"
   # systemctl start --wait runs a job and returns its result, as the README tells people to run one by hand.
   tasks:
     - name: Every installed script passes shellcheck
@@ -24,7 +24,7 @@
 
     - name: Run the jobs, the way their timers do  # noqa: command-instead-of-module
       ansible.builtin.command: systemctl start --wait backup@{{ item }}
-      loop: [files, db, broken, big]
+      loop: [files, db, broken, big, store]
       register: verify_runs
       changed_when: true
       failed_when: false
@@ -32,12 +32,12 @@
     - name: The good jobs succeed, the broken and the oversized one fail
       ansible.builtin.assert:
         that:
-          - verify_runs.results | selectattr('rc', 'equalto', 0) | map(attribute='item') | list == ['files', 'db']
+          - verify_runs.results | selectattr('rc', 'equalto', 0) | map(attribute='item') | list == ['files', 'db', 'store']
         fail_msg: "{{ verify_runs.results | map(attribute='item') | zip(verify_runs.results | map(attribute='rc')) | list | to_json }}"
 
     - name: Read the jobs' metrics
       ansible.builtin.slurp:
-        src: "{{ textfile }}/backup-{{ item }}.prom"
+        src: "{{ textfile }}/backup-job-{{ item }}.prom"
       loop: [files, db, broken, big]
       register: verify_job_metrics
 
@@ -74,13 +74,13 @@
     - name: A job that failed keeps the time of its last success
       ansible.builtin.shell: |
         set -eu
-        before=$(awk '/^backup_last_success_timestamp_seconds/ { print $2 }' {{ textfile }}/backup-db.prom)
+        before=$(awk '/^backup_last_success_timestamp_seconds/ { print $2 }' {{ textfile }}/backup-job-db.prom)
         cp /etc/backup/jobs/db.sh /tmp/db.sh.saved
         echo 'COMMAND=false' >> /etc/backup/jobs/db.sh
         ! systemctl start --wait backup@db
         cp /tmp/db.sh.saved /etc/backup/jobs/db.sh
-        grep -qx 'backup_last_run_success{backup="db"} 0' {{ textfile }}/backup-db.prom
-        grep -qx "backup_last_success_timestamp_seconds{backup=\"db\"} $before" {{ textfile }}/backup-db.prom
+        grep -qx 'backup_last_run_success{backup="db"} 0' {{ textfile }}/backup-job-db.prom
+        grep -qx "backup_last_success_timestamp_seconds{backup=\"db\"} $before" {{ textfile }}/backup-job-db.prom
         systemctl start --wait backup@db
       args:
         executable: /bin/bash
@@ -94,7 +94,7 @@
 
     - name: Bring the offline key, as someone restoring would
       ansible.builtin.copy:
-        src: "{{ keys }}/pq-offline.key"
+        src: "{{ molecule_keys }}/pq-offline.key"
         dest: /tmp/offline.key
         owner: root
         group: root
@@ -104,9 +104,11 @@
     - name: An off-site backup restores with the offline key alone
       ansible.builtin.shell: |
         set -euo pipefail
-        rm -rf /tmp/restore && mkdir /tmp/restore
+        rm -rf /tmp/restore
         file=$(ls /srv/offsite/{{ inventory_hostname }}/files/*.tar.zst.age | tail -n 1)
-        /usr/local/lib/backup/age-v1.4.0/age -d -i /tmp/offline.key < "$file" | zstd -d | tar -x -C /tmp/restore
+        cd /tmp
+        mkdir -p /tmp/restore
+        age -d -i offline.key < "$file" | zstd -d | tar -x -C /tmp/restore
         grep -qx molecule-file-content /tmp/restore/srv/app/files/kept.txt
         test ! -e /tmp/restore/srv/app/files/skipped.tmp
       args:
@@ -117,6 +119,9 @@
       ansible.builtin.shell: |
         set -euo pipefail
         backup-fetch {{ inventory_hostname }} db | tar -xO dump/db.sql | grep -qx molecule-db-row
+        rm -rf /tmp/restore && mkdir -p /tmp/restore
+        backup-fetch {{ inventory_hostname }} db | tar -x -C /tmp/restore
+        test -f /tmp/restore/dump/db.sql
       args:
         executable: /bin/bash
       changed_when: false
@@ -361,12 +366,22 @@
       vars:
         backup_jobs: "{{ hostvars[inventory_hostname].backup_jobs | rejectattr('name', 'equalto', 'broken') | list }}"
 
+    - name: A job named like the store's metrics keeps its own, beside the store's
+      ansible.builtin.shell: |
+        set -euo pipefail
+        systemctl start --wait backup-store-metrics backup-verify
+        grep -q 'backup_last_run_success{backup="store"} 1' {{ textfile }}/backup-job-store.prom
+        grep -q 'backup_store_used_bytes' {{ textfile }}/backup-store.prom
+      args:
+        executable: /bin/bash
+      changed_when: false
+
     - name: The removed job leaves no timer, settings or metrics
       ansible.builtin.stat:
         path: "{{ item }}"
       loop:
         - /etc/systemd/system/backup-broken.timer
         - /etc/backup/jobs/broken.sh
-        - "{{ textfile }}/backup-broken.prom"
+        - "{{ textfile }}/backup-job-broken.prom"
       register: verify_removed
       failed_when: verify_removed.stat.exists

@@ -13,6 +13,6 @@
   loop:
     - /etc/systemd/system/backup-{{ backup_removed_job }}.timer
     - /etc/backup/jobs/{{ backup_removed_job }}.sh
-    - "{{ _backup_textfile_dir }}/backup-{{ backup_removed_job }}.prom"
+    - "{{ _backup_textfile_dir }}/backup-job-{{ backup_removed_job }}.prom"
     - /var/lib/backup/{{ backup_removed_job }}
   notify: Reload systemd

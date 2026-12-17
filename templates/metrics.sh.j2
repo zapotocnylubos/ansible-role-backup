@@ -6,10 +6,9 @@
 
 backup_textfile={{ _backup_textfile_dir }}
 
-# backup_report <name> <ok 0|1> <started> [extra metric lines on stdin]
+# backup_report <file name> <backup label> <ok 0|1> <started> [extra metric lines on stdin]
 backup_report() {
-  local name=$1 ok=$2 started=$3 file last_success=0 extra=""
-  file=$backup_textfile/backup-$name.prom
+  local file=$backup_textfile/$1 name=$2 ok=$3 started=$4 last_success=0 extra=""
   if [[ -f $file ]]; then
     last_success=$(awk '/^backup_last_success_timestamp_seconds/ { print $2 }' "$file")
     [[ $last_success =~ ^[0-9]+$ ]] || last_success=0

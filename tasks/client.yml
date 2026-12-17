@@ -2,6 +2,8 @@
 - name: Check the client's values
   vars:
     names: "{{ backup_jobs | map(attribute='name') | list }}"
+    job_keys: "{{ backup_jobs | map('dict2items') | flatten | map(attribute='key') | unique | list }}"
+    unknown_keys: "{{ job_keys | difference(['name', 'paths', 'exclude', 'command', 'restore_check', 'schedule']) }}"
     pq: "{{ backup_age_recipients | select('match', '^age1pq1') | list }}"
   ansible.builtin.assert:
     that:
@@ -15,13 +17,17 @@
       - names | reject('match', _backup_job_pattern) | list | length == 0
       - names | unique | length == names | length
       - backup_jobs | rejectattr('paths', 'defined') | rejectattr('command', 'defined') | list | length == 0
+      - backup_jobs | selectattr('paths', 'defined') | map(attribute='paths') | select('string') | list | length == 0
+      - backup_jobs | selectattr('exclude', 'defined') | map(attribute='exclude') | select('string') | list | length == 0
       - backup_jobs | selectattr('paths', 'defined') | map(attribute='paths') | flatten | reject('match', '^/') | list | length == 0
+      - unknown_keys | length == 0
     fail_msg: >-
       With backup_client: backup_secret needs at least 32 characters (or set this host's backup_client_key);
       backup_host_label may hold lowercase letters, digits, dots and dashes; backup_age_recipients must list age
       public keys, all post-quantum (age1pq1...) or all classic, since age cannot mix them; one inventory host needs
       backup_store; and every job needs a unique name of lowercase letters, digits and dashes, and paths (absolute)
-      or a command, or both.
+      or a command, or both; paths and exclude are lists; a job has only the keys name, paths, exclude, command,
+      restore_check and schedule{{ (' (unknown: ' ~ unknown_keys | join(', ') ~ ')') if unknown_keys else '' }}.
     quiet: true
 
 - name: Install what a backup run needs
@@ -112,6 +118,7 @@
   loop: "{{ backup_jobs }}"
   loop_control:
     label: "{{ item.name }}"
+  register: backup_job_timers
   notify: Reload systemd
 
 - name: Find the jobs on the host
@@ -131,14 +138,16 @@
 - name: Reload systemd now
   ansible.builtin.meta: flush_handlers
 
+# In check mode a new timer is not written yet, so there is nothing to start.
 - name: Run each job on schedule
+  when: not (ansible_check_mode and item is changed)
   ansible.builtin.systemd_service:
-    name: backup-{{ item.name }}.timer
+    name: backup-{{ item.item.name }}.timer
     state: started
     enabled: true
-  loop: "{{ backup_jobs }}"
+  loop: "{{ backup_job_timers.results }}"
   loop_control:
-    label: "{{ item.name }}"
+    label: "{{ item.item.name }}"
 
 # A new or changed job runs once now, so one that cannot work alerts within minutes instead of tonight.
 - name: Run each new or changed job once

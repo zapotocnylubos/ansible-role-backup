@@ -9,7 +9,7 @@
       changed_when: true
 
     - name: The job reports success
-      ansible.builtin.command: grep -qx 'backup_last_run_success{backup="etc"} 1' /var/lib/monitoring/textfile/backup-etc.prom
+      ansible.builtin.command: grep -qx 'backup_last_run_success{backup="etc"} 1' /var/lib/monitoring/textfile/backup-job-etc.prom
       changed_when: false
 
     # A client holds public keys only, so it cannot read its own older backups.

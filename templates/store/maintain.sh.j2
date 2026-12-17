@@ -54,7 +54,7 @@ metrics() {
 retention() {
   local started dir label job keep=() name
   started=$(date +%s)
-  trap 'backup_report store-retention 0 "$started" </dev/null' EXIT
+  trap 'backup_report backup-store-retention.prom store-retention 0 "$started" </dev/null' EXIT
   find "$data" -mindepth 3 -maxdepth 3 -name '.partial-*' -mmin +1440 -delete
   for dir in "$data"/*/*/; do
     [[ -d $dir ]] || continue
@@ -76,7 +76,7 @@ retention() {
     rmdir --ignore-fail-on-non-empty "$dir"
   done
   trap - EXIT
-  backup_report store-retention 1 "$started" </dev/null
+  backup_report backup-store-retention.prom store-retention 1 "$started" </dev/null
   metrics
 }
 
