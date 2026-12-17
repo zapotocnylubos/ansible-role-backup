@@ -1,0 +1,12 @@
+#!/bin/sh
+# Prepares a checkout to lint and test the role: the locked tools in .venv and the pinned collections.
+set -eu
+cd "$(dirname "$0")/.."
+command -v uv >/dev/null || {
+  echo "bin/setup: uv is not installed (https://docs.astral.sh/uv/)" >&2
+  exit 1
+}
+# ansible-core 2.22 needs Python 3.13 on the controller; uv fetches it where the system has an older one.
+uv venv --quiet --allow-existing --python 3.13 .venv
+uv pip sync --quiet --python .venv/bin/python requirements-dev.txt
+.venv/bin/ansible-galaxy collection install --upgrade -r requirements.yml

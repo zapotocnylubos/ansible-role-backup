@@ -1,0 +1,23 @@
+#!/bin/sh
+# Prints the checksums of the age and rclone releases pinned in defaults/main.yml, for vars/main.yml, from the
+# digests GitHub publishes for each release asset. Needs the GitHub CLI (gh).
+set -eu
+cd "$(dirname "$0")/.."
+age=$(sed -n 's/^backup_age_version: //p' defaults/main.yml)
+rclone=$(sed -n 's/^backup_rclone_version: //p' defaults/main.yml)
+
+digest() { # repository tag asset
+  gh api "repos/$1/releases/tags/$2" --jq ".assets[] | select(.name == \"$3\") | .digest"
+}
+
+echo "_backup_checksums:"
+echo "  age:"
+echo "    $age:"
+for arch in amd64 arm64; do
+  echo "      $arch: $(digest FiloSottile/age "$age" "age-$age-linux-$arch.tar.gz")"
+done
+echo "  rclone:"
+echo "    $rclone:"
+for arch in amd64 arm64; do
+  echo "      $arch: $(digest rclone/rclone "$rclone" "rclone-$rclone-linux-$arch.zip")"
+done

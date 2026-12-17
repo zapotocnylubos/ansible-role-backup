@@ -1,0 +1,63 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# Runs one backup job: its command fills $BACKUP_DIR, then the paths and $BACKUP_DIR are tarred, compressed,
+# encrypted to the recipients and sent to the store, which keeps it only when every step succeeded. Started by
+# backup@<job>.service; by hand: systemctl start --wait backup@<job>.
+set -euo pipefail
+
+job=${1:?usage: run <job>}
+job_re='{{ _backup_job_pattern }}'
+[[ $job =~ $job_re ]] || {
+  echo "backup: invalid job $job" >&2
+  exit 2
+}
+# shellcheck source=/dev/null
+source "/etc/backup/jobs/$job.sh" # PATHS, EXCLUDES, COMMAND
+
+# shellcheck source=/usr/local/lib/backup/metrics.sh
+source {{ _backup_lib }}/metrics.sh
+export BACKUP_DIR=/var/lib/backup/$job/dump
+started=$(date +%s)
+size=0
+
+report() {
+  backup_report "$job" "$1" "$started" <<METRICS
+# TYPE backup_last_size_bytes gauge
+backup_last_size_bytes{backup="$job"} $size
+METRICS
+}
+trap 'report 0' EXIT
+
+store() {
+  {{ _backup_ssh }} -i /etc/backup/client_key backup-store@{{ _backup_store_address }} "$@"
+}
+
+rm -rf "$BACKUP_DIR"
+mkdir -p "$BACKUP_DIR"
+if [[ -n $COMMAND ]]; then
+  echo "backup: running $COMMAND"
+  bash -c "$COMMAND"
+fi
+
+# What the command wrote appears in the archive under dump/, the paths under their own names.
+members=("${PATHS[@]#/}")
+[[ -z $COMMAND ]] || members+=("var/lib/backup/$job/dump")
+
+# GNU tar exits 1 when a file changed while it was read; the backup keeps what it read, as any live copy would.
+archive() {
+  local rc=0
+  tar --create --file=- --numeric-owner --one-file-system --warning=no-file-changed \
+    --transform "s|^var/lib/backup/$job/dump|dump|" "${EXCLUDES[@]/#/--exclude=}" \
+    -C / "${members[@]}" || rc=$?
+  ((rc <= 1)) || return "$rc"
+}
+
+# The store answers "<id> <bytes>"; only a run whose every step succeeded is committed.
+answer=$(archive | zstd -q -T0 -3 | {{ _backup_age }} -R /etc/backup/recipients.txt | store put "$job")
+read -r id bytes <<<"$answer"
+name=$(store commit "$job" "$id")
+size=$bytes
+echo "backup: stored $name ($bytes bytes)"
+rm -rf "$BACKUP_DIR"
+trap - EXIT
+report 1

@@ -1,0 +1,12 @@
+# Changelog
+
+## Unreleased
+
+- A client on every server: jobs of paths and a command's dump, tarred, compressed with zstd, encrypted with age
+  to public keys and streamed over SSH, with every run reported in the monitoring role's metrics.
+- A store on plain OpenSSH whose clients may only add backups, named by the store's clock, with quotas, retention
+  that keeps a job's newest verified backup, and an off-site copy with rclone.
+- A verifier that restores each job's newest backup every day and runs the project's restore check in a sandbox.
+- One secret derives every SSH key. age v1.4.0 and rclone v1.76.1, pinned by checksum.
+- Molecule tests of a store, verifier and client on one host, attacks on the store, and a fleet of Debian 12 and 13
+  clients.

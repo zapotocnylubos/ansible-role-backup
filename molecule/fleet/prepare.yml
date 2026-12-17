@@ -1,0 +1,32 @@
+---
+- name: Prepare
+  hosts: store
+  become: true
+  gather_facts: false
+  tasks:
+    # The clients reach the runner's SSH through the Docker bridge.
+    - name: Install the SSH server on the runner
+      ansible.builtin.apt:
+        name: openssh-server
+        state: present
+
+- name: Prepare the clients
+  hosts: clients
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Create each client's data directory
+      ansible.builtin.file:
+        path: /srv/data
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Write data that names its client
+      ansible.builtin.copy:
+        content: "{{ inventory_hostname }}\n"
+        dest: /srv/data/name.txt
+        owner: root
+        group: root
+        mode: "0644"

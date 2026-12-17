@@ -1,0 +1,86 @@
+---
+# Installs one pinned release binary (age or rclone) into its own versioned directory, verified by checksum.
+- name: Find out the architecture
+  ansible.builtin.command: dpkg --print-architecture
+  register: backup_dpkg_arch
+  changed_when: false
+  check_mode: false
+
+- name: Check that there is a checksum for {{ backup_tool }}
+  ansible.builtin.assert:
+    that:
+      - _backup_checksums[backup_tool][version][_backup_arch] is defined
+    fail_msg: >-
+      There is no checksum for {{ backup_tool }} {{ version }} on {{ _backup_arch }} in vars/main.yml.
+      Run bin/checksums and add what it prints.
+    quiet: true
+  vars:
+    version: "{{ lookup('ansible.builtin.vars', 'backup_' ~ backup_tool ~ '_version') }}"
+
+- name: Install what unpacking needs
+  ansible.builtin.apt:
+    name: unzip
+    state: present
+  when: backup_tool == 'rclone'
+
+- name: Install {{ backup_tool }}
+  vars:
+    version: "{{ lookup('ansible.builtin.vars', 'backup_' ~ backup_tool ~ '_version') }}"
+    archive: >-
+      {{ ('age-' ~ version ~ '-linux-' ~ _backup_arch ~ '.tar.gz') if backup_tool == 'age'
+         else ('rclone-' ~ version ~ '-linux-' ~ _backup_arch ~ '.zip') }}
+    url: >-
+      {{ ('https://github.com/FiloSottile/age/releases/download/' if backup_tool == 'age'
+          else 'https://github.com/rclone/rclone/releases/download/') ~ version ~ '/' ~ archive }}
+    directory: "{{ _backup_lib }}/{{ backup_tool }}-{{ version }}"
+  block:
+    - name: Create the directory of {{ backup_tool }}
+      ansible.builtin.file:
+        path: "{{ directory }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Download {{ backup_tool }}
+      ansible.builtin.get_url:
+        url: "{{ url }}"
+        dest: "{{ directory }}/{{ archive }}"
+        checksum: "{{ _backup_checksums[backup_tool][version][_backup_arch] }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: backup_download
+
+    - name: Unpack age
+      when: backup_tool == 'age' and not (ansible_check_mode and backup_download is changed)
+      ansible.builtin.unarchive:
+        src: "{{ directory }}/{{ archive }}"
+        dest: "{{ directory }}"
+        remote_src: true
+        extra_opts: [--strip-components=1]
+        include: [age/age, age/age-keygen]
+        creates: "{{ directory }}/age"
+        owner: root
+        group: root
+
+    # unarchive cannot check a zip unpacked without its top directory.
+    - name: Unpack rclone  # noqa: command-instead-of-module
+      when: backup_tool == 'rclone' and not (ansible_check_mode and backup_download is changed)
+      ansible.builtin.command:
+        cmd: unzip -o -j {{ archive }} {{ archive | replace('.zip', '') }}/rclone
+        chdir: "{{ directory }}"
+        creates: "{{ directory }}/rclone"
+
+    - name: Find the older releases of {{ backup_tool }}
+      ansible.builtin.find:
+        paths: "{{ _backup_lib }}"
+        patterns: "{{ backup_tool }}-*"
+        file_type: directory
+      register: backup_old_releases
+
+    - name: Remove the older releases of {{ backup_tool }}
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ backup_old_releases.files | map(attribute='path') | reject('equalto', directory) | list }}"

@@ -1,0 +1,152 @@
+---
+- name: Check the client's values
+  vars:
+    names: "{{ backup_jobs | map(attribute='name') | list }}"
+    pq: "{{ backup_age_recipients | select('match', '^age1pq1') | list }}"
+  ansible.builtin.assert:
+    that:
+      - backup_secret | length >= 32 or backup_client_key | length > 0
+      - backup_host_label is match(_backup_label_pattern)
+      - backup_age_recipients | length > 0
+      - backup_age_recipients | reject('match', '^age1[0-9a-z]+$') | list | length == 0
+      - pq | length in [0, backup_age_recipients | length]
+      - _backup_store_inventory_host | length > 0
+      - backup_jobs | rejectattr('name', 'defined') | list | length == 0
+      - names | reject('match', _backup_job_pattern) | list | length == 0
+      - names | unique | length == names | length
+      - backup_jobs | rejectattr('paths', 'defined') | rejectattr('command', 'defined') | list | length == 0
+      - backup_jobs | selectattr('paths', 'defined') | map(attribute='paths') | flatten | reject('match', '^/') | list | length == 0
+    fail_msg: >-
+      With backup_client: backup_secret needs at least 32 characters (or set this host's backup_client_key);
+      backup_host_label may hold lowercase letters, digits, dots and dashes; backup_age_recipients must list age
+      public keys, all post-quantum (age1pq1...) or all classic, since age cannot mix them; one inventory host needs
+      backup_store; and every job needs a unique name of lowercase letters, digits and dashes, and paths (absolute)
+      or a command, or both.
+    quiet: true
+
+- name: Install what a backup run needs
+  ansible.builtin.apt:
+    name:
+      - openssh-client
+      - tar
+      - zstd
+    state: present
+
+- name: Set up the shared parts
+  ansible.builtin.include_tasks: common.yml
+
+- name: Install age
+  ansible.builtin.include_tasks: install.yml
+  vars:
+    backup_tool: age
+
+- name: Write the client's key
+  ansible.builtin.copy:
+    content: "{{ _backup_client_keypair.private }}"
+    dest: /etc/backup/client_key
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+
+- name: Write the recipients
+  ansible.builtin.copy:
+    content: "{{ backup_age_recipients | join('\n') }}\n"
+    dest: /etc/backup/recipients.txt
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Pin the store's host key
+  ansible.builtin.include_tasks: known_hosts.yml
+
+- name: Write the job runner
+  ansible.builtin.template:
+    src: client/run.sh.j2
+    dest: "{{ _backup_lib }}/run"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the jobs' directory
+  ansible.builtin.file:
+    path: /etc/backup/jobs
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Write each job's settings
+  ansible.builtin.copy:
+    content: |
+      # Written by the backup role.
+      PATHS=({{ item.paths | default([]) | map('quote') | join(' ') }})
+      EXCLUDES=({{ item.exclude | default([]) | map('quote') | join(' ') }})
+      COMMAND={{ item.command | default('') | quote }}
+    dest: /etc/backup/jobs/{{ item.name }}.sh
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ backup_jobs }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: backup_job_settings
+
+- name: Write the backup service
+  ansible.builtin.template:
+    src: systemd/backup@.service.j2
+    dest: /etc/systemd/system/backup@.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Write each job's timer
+  ansible.builtin.template:
+    src: systemd/job.timer.j2
+    dest: /etc/systemd/system/backup-{{ item.name }}.timer
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ backup_jobs }}"
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Reload systemd
+
+- name: Find the jobs on the host
+  ansible.builtin.find:
+    paths: /etc/backup/jobs
+    patterns: "*.sh"
+  register: backup_jobs_on_host
+
+- name: Remove the jobs no longer configured
+  ansible.builtin.include_tasks: remove_job.yml
+  loop: >-
+    {{ backup_jobs_on_host.files | map(attribute='path') | map('basename') | map('regex_replace', '\.sh$', '')
+       | difference(backup_jobs | map(attribute='name')) }}
+  loop_control:
+    loop_var: backup_removed_job
+
+- name: Reload systemd now
+  ansible.builtin.meta: flush_handlers
+
+- name: Run each job on schedule
+  ansible.builtin.systemd_service:
+    name: backup-{{ item.name }}.timer
+    state: started
+    enabled: true
+  loop: "{{ backup_jobs }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# A new or changed job runs once now, so one that cannot work alerts within minutes instead of tonight.
+- name: Run each new or changed job once
+  when: not ansible_check_mode
+  ansible.builtin.systemd_service:
+    name: backup@{{ item.item.name }}.service
+    state: started
+    no_block: true
+  loop: "{{ backup_job_settings.results | selectattr('changed') | list }}"
+  loop_control:
+    label: "{{ item.item.name }}"

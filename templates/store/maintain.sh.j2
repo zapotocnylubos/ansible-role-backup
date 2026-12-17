@@ -1,0 +1,76 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# The store's upkeep. `metrics`: what each client holds, for the monitoring (every 15 minutes). `retention`: removes
+# backups older than {{ backup_retention_days }} days, keeping a job's newest verified backup and its newest
+# {{ backup_keep_last }}, and abandoned uploads (daily).
+set -euo pipefail
+# shellcheck source=/usr/local/lib/backup/metrics.sh
+source {{ _backup_lib }}/metrics.sh
+
+data={{ backup_store_dir }}/data
+clients=/etc/backup/clients # label quota job,job,...
+
+metrics() {
+  local label quota jobs job dir newest bytes files used
+  {
+    echo "# TYPE backup_store_newest_timestamp_seconds gauge"
+    echo "# TYPE backup_store_bytes gauge"
+    echo "# TYPE backup_store_files gauge"
+    echo "# TYPE backup_store_used_bytes gauge"
+    echo "# TYPE backup_store_quota_bytes gauge"
+    while read -r label quota jobs; do
+      [[ -z $label || $label == \#* ]] && continue
+      used=0
+      [[ -d $data/$label ]] && used=$(du -sb "$data/$label" | cut -f1)
+      echo "backup_store_used_bytes{client=\"$label\"} $used"
+      echo "backup_store_quota_bytes{client=\"$label\"} $quota"
+      # The jobs the inventory expects, and any others still held; an expected job with nothing stored reports 0.
+      for job in $(
+        tr , '\n' <<<"$jobs"
+        [[ -d $data/$label ]] && find "$data/$label" -mindepth 1 -maxdepth 1 -type d -printf '%f\n'
+      ); do
+        dir=$data/$label/$job
+        newest=0 bytes=0 files=0
+        if [[ -d $dir ]]; then
+          read -r newest bytes files < <(find "$dir" -maxdepth 1 -name '*.tar.zst.age' -printf '%T@ %s\n' |
+            awk '{ if ($1 > n) n = $1; b += $2; f++ } END { printf "%d %d %d\n", n, b, f }')
+        fi
+        echo "backup_store_newest_timestamp_seconds{client=\"$label\",backup=\"$job\"} $newest"
+        echo "backup_store_bytes{client=\"$label\",backup=\"$job\"} $bytes"
+        echo "backup_store_files{client=\"$label\",backup=\"$job\"} $files"
+      done | sort -u
+    done <"$clients"
+  } | backup_write_metrics backup-store.prom
+}
+
+retention() {
+  local started dir keep name
+  started=$(date +%s)
+  trap 'backup_report store-retention 0 "$started" </dev/null' EXIT
+  find "$data" -mindepth 3 -maxdepth 3 -name '.partial-*' -mmin +1440 -delete
+  for dir in "$data"/*/*/; do
+    [[ -d $dir ]] || continue
+    # Names are the store's UTC times, so they sort by age.
+    mapfile -t keep < <(
+      find "$dir" -maxdepth 1 -name '*.tar.zst.age' -printf '%f\n' | sort | tail -n {{ backup_keep_last }}
+      find "$dir" -maxdepth 1 -name '*.tar.zst.age.verified' -printf '%f\n' | sed 's/\.verified$//' | sort | tail -n 1
+    )
+    while read -r name; do
+      printf '%s\n' "${keep[@]}" | grep -qxF "$name" && continue
+      echo "backup-store: removing $dir$name"
+      rm -f "$dir$name" "$dir$name.verified"
+    done < <(find "$dir" -maxdepth 1 -name '*.tar.zst.age' -mtime +{{ backup_retention_days - 1 }} -printf '%f\n')
+  done
+  trap - EXIT
+  backup_report store-retention 1 "$started" </dev/null
+  metrics
+}
+
+case ${1:-} in
+metrics) metrics ;;
+retention) retention ;;
+*)
+  echo "usage: maintain metrics|retention" >&2
+  exit 2
+  ;;
+esac

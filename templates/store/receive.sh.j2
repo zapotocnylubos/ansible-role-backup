@@ -1,0 +1,118 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# The only thing a key of the backup user can run (forced by authorized_keys), and so the store's whole interface:
+#   client <label>: put <job> (stdin is the backup)  |  commit <job> <id>
+#   verifier:       list  |  get <label> <job> <name>  |  mark <label> <job> <name>
+# A client can add backups and nothing else: it cannot read, list, replace or delete one. Names and times are the
+# store's, so a client cannot make a backup look newer than it is.
+set -euo pipefail
+umask 027
+
+data={{ backup_store_dir }}/data
+clients=/etc/backup/clients
+
+die() {
+  echo "backup-receive: $*" >&2
+  exit 1
+}
+
+job_re='{{ _backup_job_pattern }}'
+label_re='{{ _backup_label_pattern }}'
+name_re='^[0-9]{8}T[0-9]{6}Z(-[0-9]+)?\.tar\.zst\.age$'
+id_re='^[0-9a-f]{16}$'
+
+read -r -a request <<<"${SSH_ORIGINAL_COMMAND:-}"
+verb=${request[0]:-}
+
+# The number of words in the request. (Written so, since the role's templating reads a hash-brace as a comment.)
+count() {
+  echo $#
+}
+
+check() { # value pattern what
+  [[ $1 =~ $2 ]] || die "invalid $3"
+}
+
+case ${1:-} in
+client)
+  label=${2:-}
+  check "$label" "$label_re" label
+  case $verb in
+  put)
+    [[ $(count "${request[@]}") -eq 2 ]] || die "usage: put <job>"
+    job=${request[1]}
+    check "$job" "$job_re" job
+    dir=$data/$label/$job
+    mkdir -p "$dir"
+    id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+    partial=$dir/.partial-$id
+    quota=$(awk -v l="$label" '$1 == l { print $2 }' "$clients")
+    [[ $quota =~ ^[0-9]+$ ]] || die "unknown client"
+    if ((quota > 0)); then
+      used=$(du -sb "$data/$label" | cut -f1)
+      remaining=$((quota - used))
+      ((remaining > 0)) || die "quota of $quota bytes used up"
+      # One byte more than allowed tells a full quota from a backup that fits exactly.
+      head -c $((remaining + 1)) >"$partial"
+      if (($(stat -c %s "$partial") > remaining)); then
+        rm -f "$partial"
+        die "quota of $quota bytes exceeded"
+      fi
+    else
+      cat >"$partial"
+    fi
+    echo "$id $(stat -c %s "$partial")"
+    ;;
+  commit)
+    [[ $(count "${request[@]}") -eq 3 ]] || die "usage: commit <job> <id>"
+    job=${request[1]}
+    id=${request[2]}
+    check "$job" "$job_re" job
+    check "$id" "$id_re" id
+    dir=$data/$label/$job
+    partial=$dir/.partial-$id
+    [[ -f $partial ]] || die "no such upload"
+    name=$(date -u +%Y%m%dT%H%M%SZ)
+    target=$dir/$name.tar.zst.age
+    n=1
+    # A hard link never replaces an existing file, so two commits in one second cannot overwrite each other.
+    until ln "$partial" "$target" 2>/dev/null; do
+      target=$dir/$name-$n.tar.zst.age
+      n=$((n + 1))
+    done
+    rm -f "$partial"
+    basename "$target"
+    ;;
+  *) die "a client may only put and commit" ;;
+  esac
+  ;;
+verifier)
+  case $verb in
+  list)
+    [[ $(count "${request[@]}") -eq 1 ]] || die "usage: list"
+    # label job name verified(0/1)
+    cd "$data"
+    for file in */*/*.tar.zst.age; do
+      [[ -f $file ]] || continue
+      IFS=/ read -r label job name <<<"$file"
+      echo "$label $job $name $([[ -f $file.verified ]] && echo 1 || echo 0)"
+    done
+    ;;
+  get | mark)
+    [[ $(count "${request[@]}") -eq 4 ]] || die "usage: $verb <label> <job> <name>"
+    check "${request[1]}" "$label_re" label
+    check "${request[2]}" "$job_re" job
+    check "${request[3]}" "$name_re" name
+    file=$data/${request[1]}/${request[2]}/${request[3]}
+    [[ -f $file ]] || die "no such backup"
+    if [[ $verb == get ]]; then
+      cat "$file"
+    else
+      : >"$file.verified"
+    fi
+    ;;
+  *) die "the verifier may only list, get and mark" ;;
+  esac
+  ;;
+*) die "unknown key" ;;
+esac

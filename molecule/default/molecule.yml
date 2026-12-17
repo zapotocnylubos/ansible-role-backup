@@ -1,0 +1,28 @@
+---
+# Runs the role against the machine Molecule runs on, which must be disposable: a CI runner, or a throwaway VM.
+# The runner is the store, the verifier and a client at once.
+ansible:
+  cfg:
+    defaults:
+      interpreter_python: /usr/bin/python3
+  executor:
+    backend: ansible-playbook
+    args:
+      ansible_playbook:
+        - --diff
+        - --inventory=${MOLECULE_SCENARIO_DIRECTORY}/inventory.yml
+  playbooks:
+    prepare: prepare.yml
+    converge: converge.yml
+    verify: verify.yml
+    cleanup: cleanup.yml
+
+scenario:
+  name: default
+  test_sequence:
+    - syntax
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - cleanup

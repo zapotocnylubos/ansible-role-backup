@@ -1,0 +1,24 @@
+---
+galaxy_info:
+  namespace: zapotocnylubos
+  role_name: backup
+  author: Luboš Zápotočný
+  description: Encrypted backups a compromised server cannot read or delete, with an SSH store, restore checks and an off-site copy.
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+        - trixie
+    - name: Ubuntu
+      versions:
+        - noble
+  galaxy_tags:
+    - backup
+    - age
+    - encryption
+    - ssh
+    - restore
+    - offsite
+dependencies: []

@@ -1,0 +1,15 @@
+---
+# The store's host key, read from the store itself, so the first connection is already verified.
+- name: Read the store's host key
+  ansible.builtin.slurp:
+    src: /etc/ssh/ssh_host_ed25519_key.pub
+  delegate_to: "{{ _backup_store_inventory_host }}"
+  register: backup_store_host_key
+
+- name: Pin the store's host key
+  ansible.builtin.copy:
+    content: "{{ _backup_store_known_name }} {{ (backup_store_host_key.content | b64decode).split()[:2] | join(' ') }}\n"
+    dest: /etc/backup/known_hosts
+    owner: root
+    group: root
+    mode: "0644"

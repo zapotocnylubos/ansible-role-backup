@@ -1,0 +1,95 @@
+---
+# Checksums of the release binaries, per version and architecture. bin/checksums prints them for new versions.
+_backup_checksums:
+  age:
+    v1.4.0:
+      amd64: sha256:63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+      arm64: sha256:2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436
+  rclone:
+    v1.76.1:
+      amd64: sha256:76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31
+      arm64: sha256:3eef4b7ed3f71f9d8c37ab63939caafb35f61441819bb91c53b4ce5c1181c698
+
+_backup_lib: /usr/local/lib/backup
+_backup_age: "{{ _backup_lib }}/age-{{ backup_age_version }}/age"
+_backup_rclone: "{{ _backup_lib }}/rclone-{{ backup_rclone_version }}/rclone"
+_backup_textfile_dir: /var/lib/monitoring/textfile
+_backup_job_pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+_backup_label_pattern: "^[a-z0-9][a-z0-9.-]{0,62}$"
+
+# The fleet, read from inventory through hostvars so that --limit cannot drop a client.
+# Role defaults are not visible through hostvars, hence every `default`.
+_backup_clients: >-
+  {%- set clients = [] -%}
+  {%- for h in groups[backup_clients_group] | default([]) -%}
+  {%-   if hostvars[h].backup_client | default(false) | bool -%}
+  {%-     set label = hostvars[h].backup_host_label | default(h) -%}
+  {%-     set own = hostvars[h].backup_client_key | default('') -%}
+  {%-     set secret = hostvars[h].backup_secret | default('') -%}
+  {%-     set _ = clients.append({
+            'inventory_name': h,
+            'label': label,
+            'public_key': (own | backup_key_from_private).public if own
+                          else ((secret | backup_derived_key('client:' ~ label)).public if secret | length >= 32 else ''),
+            'quota': hostvars[h].backup_quota | default(backup_quota) | int,
+            'jobs': hostvars[h].backup_jobs | default([]),
+          }) -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ clients }}
+
+# The inventory host that runs the store, and the address it is reached on.
+_backup_stores: >-
+  {%- set found = [] -%}
+  {%- for h in groups['all'] if hostvars[h].backup_store | default(false) | bool -%}
+  {%-   set _ = found.append(h) -%}
+  {%- endfor -%}
+  {{ found }}
+_backup_store_inventory_host: "{{ _backup_stores | first | default('') }}"
+_backup_store_address: >-
+  {{ backup_store_host if backup_store_host | length > 0
+     else hostvars[_backup_store_inventory_host].ansible_host | default(_backup_store_inventory_host) }}
+# How ssh names the store in known_hosts.
+_backup_store_known_name: >-
+  {{ _backup_store_address if backup_store_port | int == 22 else '[' ~ _backup_store_address ~ ']:' ~ backup_store_port }}
+
+_backup_client_keypair: >-
+  {{ (backup_client_key | backup_key_from_private) if backup_client_key | length > 0
+     else (backup_secret | backup_derived_key('client:' ~ backup_host_label)) }}
+_backup_verifier_keypair: "{{ backup_secret | backup_derived_key('verifier') }}"
+
+# How every client and the verifier reach the store.
+_backup_ssh: >-
+  ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519
+  -o UserKnownHostsFile=/etc/backup/known_hosts -o ConnectTimeout=30 -o ServerAliveInterval=30
+  -p {{ backup_store_port }}
+
+# dpkg's name of this host's architecture, set by the install tasks.
+_backup_arch: "{{ backup_dpkg_arch.stdout | default('amd64') }}"
+
+# The store's periodic work, as systemd services and timers.
+_backup_store_units:
+  - name: backup-store-metrics
+    description: Report what the backup store holds
+    exec: "{{ _backup_lib }}/maintain metrics"
+    schedule: "*:0/15"
+    delay: 1min
+    writes: ["{{ _backup_textfile_dir }}"]
+  - name: backup-store-retention
+    description: Remove expired backups from the store
+    exec: "{{ _backup_lib }}/maintain retention"
+    schedule: daily
+    writes: ["{{ backup_store_dir }}/data", "{{ _backup_textfile_dir }}"]
+_backup_offsite_units:
+  - name: backup-offsite
+    description: Copy the backups off-site
+    exec: "{{ _backup_lib }}/offsite"
+    schedule: "{{ backup_offsite_schedule }}"
+    writes: ["{{ _backup_textfile_dir }}", /root/.cache]
+_backup_verify_unit:
+  name: backup-verify
+  description: Check that the newest backups restore
+  exec: "{{ _backup_lib }}/verify"
+  schedule: "{{ backup_verify_schedule }}"
+  delay: 1h
+  writes: [/var/lib/backup-verifier, "{{ _backup_textfile_dir }}"]

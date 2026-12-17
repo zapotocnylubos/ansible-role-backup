@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install the tools
+        run: bin/setup && echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Run yamllint
+        run: yamllint .
+      - name: Run ansible-lint
+        run: ansible-lint
+
+  molecule:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario:
+          - default
+          - fleet
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install the tools
+        run: bin/setup && echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # Docker Hub limits anonymous pulls per address, which shared runners exhaust; Google mirrors it without a limit.
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: |
+          echo '{"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+      - name: Run Molecule
+        run: molecule test --scenario-name ${{ matrix.scenario }}
+      - name: Show the backup units' journal
+        if: failure()
+        run: sudo journalctl -u 'backup*' -u ssh --no-pager -n 300

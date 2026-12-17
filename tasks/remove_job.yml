@@ -1,0 +1,18 @@
+---
+- name: Stop the removed job {{ backup_removed_job }}
+  ansible.builtin.systemd_service:
+    name: backup-{{ backup_removed_job }}.timer
+    state: stopped
+    enabled: false
+  failed_when: false
+
+- name: Remove the files of the removed job {{ backup_removed_job }}
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/backup-{{ backup_removed_job }}.timer
+    - /etc/backup/jobs/{{ backup_removed_job }}.sh
+    - "{{ _backup_textfile_dir }}/backup-{{ backup_removed_job }}.prom"
+    - /var/lib/backup/{{ backup_removed_job }}
+  notify: Reload systemd

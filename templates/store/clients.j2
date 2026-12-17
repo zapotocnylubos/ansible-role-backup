@@ -1,0 +1,5 @@
+# {{ ansible_managed }}
+# label quota-bytes job,job,...
+{% for client in _backup_clients %}
+{{ client.label }} {{ client.quota }} {{ client.jobs | map(attribute='name') | join(',') or '-' }}
+{% endfor %}

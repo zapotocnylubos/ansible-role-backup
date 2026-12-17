@@ -1,0 +1,18 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Back up %i
+Documentation=https://github.com/zapotocnylubos/ansible-role-backup
+After=network-online.target
+Wants=network-online.target
+# A failed run is reported and tried again at the next schedule; no start limit, so a run by hand always starts.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart={{ _backup_lib }}/run %i
+StateDirectory=backup/%i
+Nice=19
+IOSchedulingClass=idle
+ProtectSystem=full
+PrivateTmp=true
+NoNewPrivileges=true

@@ -1,0 +1,34 @@
+---
+all:
+  vars:
+    backup_secret: molecule-secret-not-for-production-0123456789
+    keys: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/molecule/keys"
+    backup_age_recipients:
+      - "{{ lookup('ansible.builtin.file', keys ~ '/classic-offline.pub') }}"
+      - "{{ lookup('ansible.builtin.file', keys ~ '/classic-verifier.pub') }}"
+  children:
+    store:
+      hosts:
+        runner:
+          ansible_connection: local
+          backup_store: true
+          backup_verifier: true
+          backup_store_host: 127.0.0.1
+          backup_age_identity: "{{ lookup('ansible.builtin.file', keys ~ '/classic-verifier.key') }}"
+    clients:
+      vars:
+        ansible_connection: community.docker.docker
+        backup_client: true
+        # The runner, as the containers reach it.
+        backup_store_host: host.docker.internal
+        backup_jobs:
+          - name: etc
+            paths: [/srv/data]
+            schedule: hourly
+      hosts:
+        debian12:
+          ansible_host: molecule-debian12
+          molecule_image: debian:bookworm
+        debian13:
+          ansible_host: molecule-debian13
+          molecule_image: debian:trixie

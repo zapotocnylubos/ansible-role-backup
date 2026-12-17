@@ -1,0 +1,26 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# Writes a backup, decrypted and decompressed, as a tar stream to stdout, for a restore by hand:
+#   backup-fetch                         lists every stored backup
+#   backup-fetch <client> <job> [name]   the newest backup of the job, or the named one
+#   backup-fetch web1 db | tar -x -C /tmp/restore
+set -euo pipefail
+
+store() {
+  {{ _backup_ssh }} -i /etc/backup/verifier_key backup-store@{{ _backup_store_address }} "$@"
+}
+
+if (($# == 0)); then
+  store list
+  exit
+fi
+client=${1:?} job=${2:?usage: backup-fetch <client> <job> [name]} name=${3:-}
+if [[ -z $name ]]; then
+  name=$(store list | awk -v l="$client" -v j="$job" '$1 == l && $2 == j { print $3 }' | sort | tail -n 1)
+  [[ -n $name ]] || {
+    echo "backup-fetch: no backup of $client/$job" >&2
+    exit 1
+  }
+  echo "backup-fetch: $client/$job/$name" >&2
+fi
+store get "$client" "$job" "$name" | {{ _backup_age }} -d -i /etc/backup/identity.txt | zstd -dq

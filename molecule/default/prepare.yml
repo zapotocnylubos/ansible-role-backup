@@ -1,0 +1,26 @@
+---
+- name: Prepare
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Create the data's directory
+      ansible.builtin.file:
+        path: /srv/app/files
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the data the jobs back up
+      ansible.builtin.copy:
+        content: "{{ item.content }}"
+        dest: /srv/app/files/{{ item.name }}
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - {name: kept.txt, content: "molecule-file-content\n"}
+        - {name: skipped.tmp, content: "excluded\n"}
+      loop_control:
+        label: "{{ item.name }}"

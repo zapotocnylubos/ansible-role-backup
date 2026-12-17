@@ -1,0 +1,195 @@
+---
+- name: Check the store's values
+  vars:
+    labels: "{{ _backup_clients | map(attribute='label') | list }}"
+    keyless: "{{ _backup_clients | rejectattr('public_key') | map(attribute='inventory_name') | list }}"
+  ansible.builtin.assert:
+    that:
+      - _backup_stores | length == 1
+      - backup_secret | length >= 32
+      - keyless | length == 0
+      - labels | unique | length == labels | length
+      - labels | reject('match', _backup_label_pattern) | list | length == 0
+      - backup_retention_days | int >= 1
+      - backup_keep_last | int >= 1
+    fail_msg: >-
+      With backup_store: exactly one inventory host may set it (found {{ _backup_stores | join(', ') or 'none' }});
+      backup_secret needs at least 32 characters, also on every client{{ (' (missing on ' ~ keyless | join(', ') ~ ')') if keyless else '' }};
+      clients' backup_host_label values must be unique, of lowercase letters, digits, dots and dashes; and
+      backup_retention_days and backup_keep_last must be at least 1.
+    quiet: true
+
+- name: Warn that there is no off-site copy
+  when: backup_offsite | length == 0
+  ansible.builtin.debug:
+    msg: >-
+      backup_offsite is empty: the backups exist only on this store, and are lost with its disk or its machine.
+      Set it to an off-site remote, with a key that can write and list but not delete.
+
+- name: Install the SSH server
+  ansible.builtin.apt:
+    name: openssh-server
+    state: present
+
+- name: Set up the shared parts
+  ansible.builtin.include_tasks: common.yml
+
+# One account for every client: each key is forced to the receiver with its client's name. The password field is
+# `*`, no password, so key logins work whatever sshd's PAM setting.
+- name: Create the backup user
+  ansible.builtin.user:
+    name: backup-store
+    system: true
+    home: "{{ backup_store_dir }}"
+    create_home: false
+    shell: /bin/bash
+    password: "*"
+
+- name: Create the store's directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.owner | default('root') }}"
+    mode: "{{ item.mode }}"
+  loop:
+    # Root-owned, so the backup user cannot change its own authorized_keys.
+    - path: "{{ backup_store_dir }}"
+      mode: "0755"
+    - path: "{{ backup_store_dir }}/.ssh"
+      mode: "0755"
+    - path: "{{ backup_store_dir }}/data"
+      owner: backup-store
+      mode: "0750"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Write the receiver
+  ansible.builtin.template:
+    src: store/receive.sh.j2
+    dest: "{{ _backup_lib }}/receive"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the clients and their quotas
+  ansible.builtin.template:
+    src: store/clients.j2
+    dest: /etc/backup/clients
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Allow every client and the verifier in
+  ansible.builtin.template:
+    src: store/authorized_keys.j2
+    dest: "{{ backup_store_dir }}/.ssh/authorized_keys"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Write the store's upkeep
+  ansible.builtin.template:
+    src: store/maintain.sh.j2
+    dest: "{{ _backup_lib }}/maintain"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Run the SSH server
+  ansible.builtin.systemd_service:
+    name: ssh
+    state: started
+    enabled: true
+
+- name: Set up the off-site copy
+  when: backup_offsite | length > 0
+  block:
+    - name: Install rclone
+      ansible.builtin.include_tasks: install.yml
+      vars:
+        backup_tool: rclone
+
+    - name: Write the off-site remote
+      ansible.builtin.copy:
+        content: |
+          [offsite]
+          {% for key, value in backup_offsite.items() if key != 'path' %}
+          {{ key }} = {{ value }}
+          {% endfor %}
+        dest: /etc/backup/rclone.conf
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      diff: false
+
+    - name: Write the off-site copy
+      ansible.builtin.template:
+        src: store/offsite.sh.j2
+        dest: "{{ _backup_lib }}/offsite"
+        owner: root
+        group: root
+        mode: "0755"
+
+- name: Write the store's units
+  vars:
+    units: "{{ _backup_store_units + (_backup_offsite_units if backup_offsite | length > 0 else []) }}"
+  block:
+    - name: Write the store's services
+      ansible.builtin.template:
+        src: systemd/periodic.service.j2
+        dest: /etc/systemd/system/{{ item.name }}.service
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ units }}"
+      loop_control:
+        label: "{{ item.name }}"
+      notify: Reload systemd
+
+    - name: Write the store's timers
+      ansible.builtin.template:
+        src: systemd/periodic.timer.j2
+        dest: /etc/systemd/system/{{ item.name }}.timer
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ units }}"
+      loop_control:
+        label: "{{ item.name }}"
+      notify: Reload systemd
+
+    - name: Reload systemd now
+      ansible.builtin.meta: flush_handlers
+
+    - name: Run the store's upkeep on schedule
+      ansible.builtin.systemd_service:
+        name: "{{ item.name }}.timer"
+        state: started
+        enabled: true
+      loop: "{{ units }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+- name: Stop the off-site copy where it is turned off
+  when: backup_offsite | length == 0
+  block:
+    - name: Stop the off-site timer
+      ansible.builtin.systemd_service:
+        name: backup-offsite.timer
+        state: stopped
+        enabled: false
+      failed_when: false
+
+    - name: Remove the off-site files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/backup-offsite.timer
+        - /etc/systemd/system/backup-offsite.service
+        - /etc/backup/rclone.conf
+        - "{{ _backup_lib }}/offsite"
+        - "{{ _backup_textfile_dir }}/backup-offsite.prom"
+      notify: Reload systemd

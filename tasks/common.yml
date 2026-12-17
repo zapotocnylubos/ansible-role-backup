@@ -1,0 +1,20 @@
+---
+# What the client, the store and the verifier share.
+- name: Create the role's directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /etc/backup
+    - "{{ _backup_lib }}"
+
+- name: Write the metrics helper
+  ansible.builtin.template:
+    src: metrics.sh.j2
+    dest: "{{ _backup_lib }}/metrics.sh"
+    owner: root
+    group: root
+    mode: "0644"

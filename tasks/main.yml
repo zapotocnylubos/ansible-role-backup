@@ -1,0 +1,12 @@
+---
+- name: Run the store
+  when: backup_store | bool
+  ansible.builtin.include_tasks: store.yml
+
+- name: Run the verifier
+  when: backup_verifier | bool
+  ansible.builtin.include_tasks: verifier.yml
+
+- name: Run the client
+  when: backup_client | bool
+  ansible.builtin.include_tasks: client.yml

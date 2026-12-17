@@ -1,0 +1,248 @@
+# Ansible role: backup
+
+[![CI](https://github.com/zapotocnylubos/ansible-role-backup/actions/workflows/ci.yml/badge.svg)](https://github.com/zapotocnylubos/ansible-role-backup/actions/workflows/ci.yml)
+
+Backups that a server which has been taken over cannot read, change or delete, with every run reported to the
+monitoring and every backup proven restorable. For a homelab of three machines or a company's servers.
+
+- **Client** on every server: a job tars its files (and what its own command dumps), compresses them with zstd,
+  encrypts them with [age](https://age-encryption.org) to public keys and streams them over SSH to the store.
+- **Store** on one host: plain OpenSSH and one small receiver script. A client can add backups and nothing else.
+  It keeps them for a set time, enforces quotas and copies them off-site.
+- **Verifier**: holds the private key, restores each job's newest backup every day and runs the project's own
+  restore check on it.
+
+## What you get
+
+- **A server cannot read its own backups**: it holds only public keys. Restoring needs the private key, which is
+  kept offline and on the verifier.
+- **A server cannot delete or replace its backups**: its SSH key may only run the receiver, which offers "add" and
+  nothing else. The store names each backup by its own clock, so a server cannot make one look newer than it is.
+- **Restores are proven**: every day the verifier decrypts every byte of each job's newest backup and runs the
+  project's restore check on the restored files. Retention never removes a job's newest verified backup, so junk
+  uploaded by an attacker cannot push out the last good one.
+- **Nothing is silent**: every run, the store's holdings and every restore check write metrics in the format of
+  [`zapotocnylubos.monitoring`](https://github.com/zapotocnylubos/ansible-role-monitoring), whose BackupFailed and
+  BackupMissed alerts work with no setup.
+- **Plain files**: a backup is a `.tar.zst.age` file. With the private key, three standard tools restore it, no
+  role, store or database needed.
+- One secret in Vault derives every SSH key; no key is made or copied by hand. Release binaries pinned by checksum,
+  tested together in CI on every change; safe to run again.
+
+## Why not restic, borg or kopia
+
+They encrypt with one symmetric key that both writes and reads the repository, so a server that can make backups
+can also read every older one, and usually delete them. Duplicity can encrypt to a public key but restores through
+chains of increments; tarsnap has write-only keys but is a paid service. This role makes a full archive each run:
+simple and robust, at the cost of storage (see [Sizing](#sizing)).
+
+## Requirements
+
+- Debian 12 or 13, or Ubuntu 24.04, on every host. No Docker.
+- The store reachable from every client and the verifier on SSH, over a VPN or an allowed address.
+- age keys, made once with `age-keygen` (age 1.3 or newer makes post-quantum keys, the default):
+  one kept offline, for disasters, and one for the verifier.
+
+## Install
+
+```yaml
+# requirements.yml
+roles:
+  - name: zapotocnylubos.backup
+    src: git+https://github.com/zapotocnylubos/ansible-role-backup.git
+    version: v1.0.0
+```
+
+The role needs no collection.
+
+## Quick start
+
+Set the variables **in inventory** (`group_vars`, `host_vars`), not as role parameters: the store and the verifier
+read every client's jobs through `hostvars`, so applying with `--limit` still knows the whole fleet.
+
+```yaml
+# group_vars/all.yml: every server backs up
+backup_client: true
+backup_secret: "{{ vault_backup_secret }}"   # openssl rand -hex 32
+backup_age_recipients:
+  - age1pq1...   # the offline key: age-keygen -o offline.key, then keep the file off every server
+  - age1pq1...   # the verifier's key
+```
+
+```yaml
+# host_vars/backup.yml: one host is the store, and here the verifier too
+backup_store: true
+backup_verifier: true
+backup_age_identity: "{{ vault_backup_verifier_key }}"   # AGE-SECRET-KEY-...
+backup_offsite:
+  type: b2
+  account: "{{ vault_b2_key_id }}"
+  key: "{{ vault_b2_key }}"
+  path: my-backups
+```
+
+```yaml
+# host_vars/shop.yml: what this server backs up
+backup_jobs:
+  - name: uploads
+    paths: [/srv/shop/uploads]
+  - name: db
+    command: docker exec shop-db pg_dump -U shop shop > "$BACKUP_DIR/shop.sql"
+    restore_check: files/restore-checks/shop-db.sh
+```
+
+```yaml
+# playbook.yml
+- name: Backups
+  hosts: all
+  become: true
+  roles:
+    - zapotocnylubos.backup
+```
+
+A new or changed job runs once right away, so a job that cannot work is reported within minutes, not tonight. Apply
+the store and the verifier too when you add a server or a job: they learn the fleet from the inventory.
+
+**Where the verifier runs.** The verifier holds the private key, so the host it runs on can read every backup.
+Running it on the store is the simple setup. To keep the store itself unable to read anything, run the verifier on
+another host (`backup_verifier: true` there, with the same `backup_age_identity`).
+
+## Jobs
+
+| Key             | What it does                                                                               |
+| --------------- | ------------------------------------------------------------------------------------------ |
+| `name`          | Lowercase letters, digits and dashes; unique on the host.                                  |
+| `paths`         | Absolute paths, archived with their names, owners and permissions, staying on one filesystem. |
+| `exclude`       | tar patterns to leave out, such as `"*.tmp"`.                                              |
+| `command`       | Run first, as root; it writes what it dumps into `$BACKUP_DIR`, which lands in the archive under `dump/`. |
+| `restore_check` | A script on the controller (never on the server), run by the verifier on the restored files. |
+| `schedule`      | A systemd OnCalendar; `backup_schedule` (daily) if unset. Runs are spread by up to an hour.  |
+
+A job needs `paths`, a `command`, or both. A job fails, and is reported, when its command, tar, zstd, age or the
+upload fails; only a run whose every step succeeded is kept. Files that change while tar reads them are kept as
+read.
+
+**A restore check** gets the restored files in `$RESTORE_DIR` (also its working directory) and exits 0 when they
+are good. It runs as an unprivileged user with no network, nothing writable but its own temporary directory and no
+access to the key, for at most `backup_restore_check_timeout`:
+
+```sh
+#!/bin/sh
+set -eu
+grep -q 'CREATE TABLE public.orders' "$RESTORE_DIR/dump/shop.sql"
+```
+
+Run a job by hand with `systemctl start --wait backup@db`.
+
+## Options
+
+The ones you are most likely to change. Every option is in [`defaults/main.yml`](defaults/main.yml) and described in
+[`meta/argument_specs.yml`](meta/argument_specs.yml).
+
+| Variable                  | Default     | What it does                                                          |
+| ------------------------- | ----------- | --------------------------------------------------------------------- |
+| `backup_client`           | `false`     | Run backup jobs on this host.                                          |
+| `backup_store`            | `false`     | Run the store on this host (one in the inventory).                    |
+| `backup_verifier`         | `false`     | Run the restore checks on this host.                                  |
+| `backup_secret`           | required    | The fleet's secret, from which every SSH key is derived. In Vault.    |
+| `backup_age_recipients`   | required    | The public keys backups are encrypted to.                             |
+| `backup_age_identity`     | required    | The verifier's private key. In Vault.                                 |
+| `backup_jobs`             | `[]`        | The jobs.                                                             |
+| `backup_store_host`       | store's host | Where the store is reached, when not by its inventory address.       |
+| `backup_retention_days`   | `30`        | How long backups are kept.                                            |
+| `backup_keep_last`        | `3`         | A job's newest backups that are always kept.                          |
+| `backup_quota`            | `0`         | The most bytes a client may store; per host to differ.                |
+| `backup_offsite`          | `{}`        | An rclone remote every backup is copied to.                           |
+| `backup_client_key`       | `""`        | One host's own SSH key instead of the derived one. In Vault.          |
+
+## Restoring
+
+On the verifier, `backup-fetch` lists the backups and writes one, decrypted, as a tar stream:
+
+```sh
+backup-fetch                                  # every backup: client, job, name, verified
+backup-fetch shop db | tar -x -C /tmp/restore # the newest backup of shop's db job
+backup-fetch shop db 20261217T020512Z.tar.zst.age | tar -t
+```
+
+**When everything else is gone**, a backup file from the store or the off-site copy and the offline key are enough:
+
+```sh
+age -d -i offline.key < 20261217T020512Z.tar.zst.age | zstd -d | tar -x -C /tmp/restore
+```
+
+The off-site copy keeps the store's layout, `<client>/<job>/<time>.tar.zst.age`. CI runs both commands.
+
+## Recipes
+
+**Off-site (recommended).** `backup_offsite` is any [rclone](https://rclone.org/overview/) remote, written as
+its config keys, plus `path`. It runs `rclone copy`, never a sync: what the store deletes, by retention or by an
+attacker, stays off-site. Give it a key that can write and list but not delete, so a compromised store cannot
+wipe the copy either, and set the provider's own lifecycle rule to expire old files:
+
+- Backblaze B2: an application key with `listFiles` and `writeFiles` on the bucket, and a lifecycle rule.
+- S3: a policy with `s3:PutObject` and `s3:ListBucket` only, with versioning or Object Lock and a lifecycle rule.
+
+**Quotas.** `backup_quota` on the store applies to every client; a client's own `backup_quota` overrides it. The
+store refuses an upload that would go over, and the run fails and is reported.
+
+**A large dataset.** Every run is a full archive, so give big, slowly changing data a weekly `schedule`.
+
+**Replacing one server's key**, as when it was taken over: give it its own `backup_client_key` (an unencrypted
+ed25519 key from `ssh-keygen -t ed25519`, in Vault) and apply it and the store. Changing `backup_secret` replaces
+every key. Changing the age keys affects new backups only; keep old identities as long as their backups.
+
+## What it reports
+
+All three parts write to `/var/lib/monitoring/textfile`, which the monitoring role's agent reads.
+
+| Metric | From | Labels |
+| --- | --- | --- |
+| `backup_last_run_success`, `backup_last_run_timestamp_seconds`, `backup_last_success_timestamp_seconds`, `backup_last_size_bytes` | client | `backup` (the job) |
+| the same three, for `backup="store-retention"` and `backup="offsite"` | store | `backup` |
+| `backup_store_newest_timestamp_seconds`, `backup_store_bytes`, `backup_store_files` | store | `client`, `backup` |
+| `backup_store_used_bytes`, `backup_store_quota_bytes` | store | `client` |
+| `backup_restore_check_last_run_success`, `..._last_run_timestamp_seconds`, `..._last_success_timestamp_seconds` | verifier | `client`, `backup` |
+
+The client's own report says a run succeeded; the store's newest timestamp says the backup arrived, which a
+compromised client cannot fake. A job the inventory expects but the store has nothing for reports 0.
+
+## Sizing
+
+The store holds about *size × retention days ÷ days between runs* per job: 10 GB daily for 30 days is 300 GB, and
+the same off-site. The verifier downloads each job's newest backup every day. The role suits jobs of up to tens of
+gigabytes; larger, slowly changing data wants a weekly schedule.
+
+## Good to know
+
+- **A run that fails** is reported and tried again at its next schedule. An upload cut off midway is never kept.
+- **Backups made after a server is taken over** cannot be trusted: anyone with the public key can make a valid one.
+  Older ones stay safe.
+- **The store's SSH** must accept public keys for the `backup-store` user; check `AllowUsers` or `AllowGroups` if you
+  set them.
+- **The verifier needs the store's data on its disk** briefly for jobs with a restore check: the job's size, in
+  `/var/lib/backup-verifier`.
+- **Removing a job** from `backup_jobs` removes its timer, settings and metrics; its backups age out on the store.
+
+## Keeping it current
+
+The versions of age and rclone are pinned in [`defaults/main.yml`](defaults/main.yml), with their checksums in
+[`vars/main.yml`](vars/main.yml). [Renovate](https://docs.renovatebot.com/) (`renovate.json`) proposes each new
+release as a pull request; its CI fails until `bin/checksums` has printed the new checksums and they are committed
+to the same pull request. Install the Renovate GitHub app on the repository to turn it on.
+
+## Development
+
+```sh
+bin/setup                   # the pinned tools in .venv, and the collections
+.venv/bin/yamllint .
+.venv/bin/ansible-lint
+.venv/bin/molecule test     # runs the role against this machine: use a throwaway VM
+```
+
+CI runs the same on every push: the `default` scenario on the runner as store, verifier and client, and `fleet`
+with two Debian containers as clients of the runner.
+
+## License
+
+MIT

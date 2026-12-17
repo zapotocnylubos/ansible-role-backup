@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+[Unit]
+Description={{ item.description }}
+Documentation=https://github.com/zapotocnylubos/ansible-role-backup
+
+[Service]
+Type=oneshot
+ExecStart={{ item.exec }}
+Nice=19
+IOSchedulingClass=idle
+ProtectSystem=strict
+ReadWritePaths={{ item.writes | join(' ') }}
+PrivateTmp=true
+NoNewPrivileges=true

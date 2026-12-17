@@ -1,0 +1,40 @@
+# {{ ansible_managed }}
+# Sourced by the role's scripts. Writes a run's result in the monitoring role's backup contract, atomically, to the
+# textfile directory: backup_last_run_success, backup_last_run_timestamp_seconds and
+# backup_last_success_timestamp_seconds, labelled backup="<name>". Extra lines may be piped in on stdin.
+# shellcheck shell=bash
+
+backup_textfile={{ _backup_textfile_dir }}
+
+# backup_report <name> <ok 0|1> <started> [extra metric lines on stdin]
+backup_report() {
+  local name=$1 ok=$2 started=$3 file last_success=0 extra=""
+  file=$backup_textfile/backup-$name.prom
+  if [[ -f $file ]]; then
+    last_success=$(awk '/^backup_last_success_timestamp_seconds/ { print $2 }' "$file")
+    [[ $last_success =~ ^[0-9]+$ ]] || last_success=0
+  fi
+  ((ok)) && last_success=$started
+  [[ -t 0 ]] || extra=$(cat)
+  mkdir -p "$backup_textfile"
+  {
+    echo "# TYPE backup_last_run_success gauge"
+    echo "backup_last_run_success{backup=\"$name\"} $ok"
+    echo "# TYPE backup_last_run_timestamp_seconds gauge"
+    echo "backup_last_run_timestamp_seconds{backup=\"$name\"} $started"
+    echo "# TYPE backup_last_success_timestamp_seconds gauge"
+    echo "backup_last_success_timestamp_seconds{backup=\"$name\"} $last_success"
+    [[ -z $extra ]] || echo "$extra"
+  } >"$file.tmp"
+  chmod 0644 "$file.tmp"
+  mv "$file.tmp" "$file"
+}
+
+# backup_write_metrics <file name> [metric lines on stdin]: a whole metrics file, atomically.
+backup_write_metrics() {
+  local file=$backup_textfile/$1
+  mkdir -p "$backup_textfile"
+  cat >"$file.tmp"
+  chmod 0644 "$file.tmp"
+  mv "$file.tmp" "$file"
+}

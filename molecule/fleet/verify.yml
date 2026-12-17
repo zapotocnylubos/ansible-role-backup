@@ -1,0 +1,69 @@
+---
+- name: Verify the clients
+  hosts: clients
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Run the job  # noqa: command-instead-of-module
+      ansible.builtin.command: systemctl start --wait backup@etc
+      changed_when: true
+
+    - name: The job reports success
+      ansible.builtin.command: grep -qx 'backup_last_run_success{backup="etc"} 1' /var/lib/monitoring/textfile/backup-etc.prom
+      changed_when: false
+
+    # A client holds public keys only, so it cannot read its own older backups.
+    - name: No identity is anywhere on a client
+      ansible.builtin.command: grep -rl AGE-SECRET-KEY /etc/backup /usr/local/lib/backup
+      register: verify_identity
+      changed_when: false
+      failed_when: verify_identity.rc != 1
+
+    - name: The client's key may only add backups
+      ansible.builtin.shell: >-
+        ssh -o BatchMode=yes -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/backup/known_hosts
+        -i /etc/backup/client_key backup-store@host.docker.internal list < /dev/null
+      register: verify_list
+      changed_when: false
+      failed_when: verify_list.rc == 0 or 'may only put and commit' not in verify_list.stderr
+
+- name: Verify the store and the verifier
+  hosts: store
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Each client's backups are stored under its own name only
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for client in debian12 debian13; do
+          test -n "$(find /srv/backup/data/$client/etc -name '*.tar.zst.age')"
+        done
+        test "$(ls /srv/backup/data | sort | tr '\n' ' ')" = 'debian12 debian13 '
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Check the newest backups  # noqa: command-instead-of-module
+      ansible.builtin.command: systemctl start --wait backup-verify
+      changed_when: true
+
+    - name: Both clients' backups restore
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for client in debian12 debian13; do
+          grep -qx "backup_restore_check_last_run_success{client=\"$client\",backup=\"etc\"} 1" \
+            /var/lib/monitoring/textfile/backup-restore-check.prom
+        done
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Each backup holds its own client's files
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for client in debian12 debian13; do
+          backup-fetch "$client" etc | tar -xO srv/data/name.txt | grep -qx "$client"
+        done
+      args:
+        executable: /bin/bash
+      changed_when: false

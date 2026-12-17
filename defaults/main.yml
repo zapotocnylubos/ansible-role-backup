@@ -1,0 +1,58 @@
+---
+# Which parts run on this host. Set them in inventory (group_vars, host_vars), not as role parameters:
+# the store and the verifier read every client's settings through hostvars, which sees inventory variables only.
+backup_client: false
+backup_store: false
+backup_verifier: false
+
+# --- Shared ---------------------------------------------------------------------------------------
+
+# One secret for the whole fleet, at least 32 characters, in Vault. Each client's SSH key, and the verifier's, is
+# derived from it on the controller, so no key is made or copied by hand. Set it in group_vars/all.
+backup_secret: ""
+# The name a client's backups are stored under, and its `client` label in the store's metrics. Unique in the fleet.
+backup_host_label: "{{ inventory_hostname }}"
+# Where clients and the verifier reach the store's SSH. Empty uses the inventory host with backup_store
+# (its ansible_host, or its name).
+backup_store_host: ""
+backup_store_port: 22
+# The inventory group whose hosts with backup_client are the store's and the verifier's clients.
+backup_clients_group: all
+
+# --- Client ---------------------------------------------------------------------------------------
+
+# The age public keys every backup is encrypted to: one kept offline, and the verifier's. Set it in group_vars/all.
+backup_age_recipients: []
+# What to back up, as [{name, paths, exclude, command, restore_check, schedule}]. See the README.
+backup_jobs: []
+# When a job runs unless it sets `schedule`, as a systemd OnCalendar, spread by up to an hour.
+backup_schedule: daily
+# This host's own SSH private key, in Vault, instead of the derived one: to replace one client's key alone.
+backup_client_key: ""
+
+# --- Store ----------------------------------------------------------------------------------------
+
+backup_store_dir: /srv/backup
+# How long backups are kept. The newest verified backup of a job and its newest backup_keep_last are always kept.
+backup_retention_days: 30
+backup_keep_last: 3
+# The most a client may store, in bytes; 0 for no limit. A client's own backup_quota overrides it.
+backup_quota: 0
+# An off-site copy of every backup, as an rclone remote: {type: b2, account: ..., key: ..., path: bucket/dir}.
+# Give it a key that can write and list but not delete. Empty keeps no off-site copy.
+backup_offsite: {}
+backup_offsite_schedule: hourly
+
+# --- Verifier -------------------------------------------------------------------------------------
+
+# The age identity (private key) the verifier decrypts with, in Vault. Its public key must be a recipient.
+backup_age_identity: ""
+backup_verify_schedule: daily
+# How long a project's restore check may run.
+backup_restore_check_timeout: 30min
+
+# --- Versions -------------------------------------------------------------------------------------
+
+# Release binaries, verified against the checksums in vars/main.yml (bin/checksums writes them).
+backup_age_version: v1.4.0
+backup_rclone_version: v1.76.1

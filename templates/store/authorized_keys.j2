@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+# Every key may only run the receiver, which takes the client's name from here, not from the client.
+{% for client in _backup_clients %}
+restrict,command="{{ _backup_lib }}/receive client {{ client.label }}" {{ client.public_key }} {{ client.inventory_name }}
+{% endfor %}
+restrict,command="{{ _backup_lib }}/receive verifier" {{ _backup_verifier_keypair.public }} verifier

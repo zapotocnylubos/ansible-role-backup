@@ -1,0 +1,186 @@
+---
+- name: Check the verifier's values
+  ansible.builtin.assert:
+    that:
+      - backup_secret | length >= 32
+      - backup_age_identity is match('^AGE-SECRET-KEY-')
+      - _backup_store_inventory_host | length > 0
+    fail_msg: >-
+      With backup_verifier: backup_secret needs at least 32 characters; backup_age_identity must be an age
+      identity (AGE-SECRET-KEY-...); and one inventory host needs backup_store.
+    quiet: true
+
+- name: Install what a restore check needs
+  ansible.builtin.apt:
+    name:
+      - openssh-client
+      - tar
+      - zstd
+    state: present
+
+- name: Create the user the restore checks run as
+  ansible.builtin.user:
+    name: backup-check
+    system: true
+    home: /nonexistent
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Set up the shared parts
+  ansible.builtin.include_tasks: common.yml
+
+- name: Install age
+  ansible.builtin.include_tasks: install.yml
+  vars:
+    backup_tool: age
+
+- name: Write the age identity
+  ansible.builtin.copy:
+    content: "{{ backup_age_identity | trim }}\n"
+    dest: /etc/backup/identity.txt
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+
+- name: Read the identity's public key
+  ansible.builtin.command: "{{ _backup_age }}-keygen -y /etc/backup/identity.txt"
+  register: backup_identity_recipient
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+# A verifier that cannot decrypt anything would otherwise only show as a failed check every night.
+- name: Check that the backups are encrypted to the identity
+  when: not (ansible_check_mode and backup_identity_recipient.rc != 0)
+  ansible.builtin.assert:
+    that:
+      - backup_identity_recipient.stdout | trim in backup_age_recipients
+    fail_msg: >-
+      The public key of backup_age_identity ({{ backup_identity_recipient.stdout | trim | truncate(40) }}) is not
+      in backup_age_recipients, so the verifier could not decrypt any backup.
+    quiet: true
+
+- name: Write the verifier's key
+  ansible.builtin.copy:
+    content: "{{ _backup_verifier_keypair.private }}"
+    dest: /etc/backup/verifier_key
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+
+- name: Pin the store's host key
+  ansible.builtin.include_tasks: known_hosts.yml
+
+- name: Write the jobs to check
+  ansible.builtin.copy:
+    content: |
+      {% for client in _backup_clients %}
+      {%   for job in client.jobs %}
+      {{ client.label }} {{ job.name }}
+      {%   endfor %}
+      {% endfor %}
+    dest: /etc/backup/expected
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Create the restore checks' directory
+  ansible.builtin.file:
+    path: "{{ _backup_lib }}/restore-checks"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create a directory per client for its restore checks
+  ansible.builtin.file:
+    path: "{{ _backup_lib }}/restore-checks/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ _backup_clients | subelements('jobs') | selectattr('1.restore_check', 'defined') | map(attribute='0.label') | unique }}"
+
+# From the controller, never from the client: a client could otherwise run code next to the identity.
+- name: Copy the projects' restore checks
+  ansible.builtin.copy:
+    src: "{{ item.1.restore_check }}"
+    dest: "{{ _backup_lib }}/restore-checks/{{ item.0.label }}/{{ item.1.name }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ _backup_clients | subelements('jobs') | selectattr('1.restore_check', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.0.label }}/{{ item.1.name }}"
+
+- name: Find the restore checks on the host
+  ansible.builtin.find:
+    paths: "{{ _backup_lib }}/restore-checks"
+    recurse: true
+  register: backup_restore_checks_on_host
+
+- name: Remove the restore checks no longer configured
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  vars:
+    wanted: >-
+      {%- set paths = [] -%}
+      {%- for client in _backup_clients -%}
+      {%-   for job in client.jobs if job.restore_check is defined -%}
+      {%-     set _ = paths.append(_backup_lib ~ '/restore-checks/' ~ client.label ~ '/' ~ job.name) -%}
+      {%-   endfor -%}
+      {%- endfor -%}
+      {{ paths }}
+  loop: "{{ backup_restore_checks_on_host.files | map(attribute='path') | difference(wanted) }}"
+
+- name: Write the verifier
+  ansible.builtin.template:
+    src: verifier/verify.sh.j2
+    dest: "{{ _backup_lib }}/verify"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the restore helper
+  ansible.builtin.template:
+    src: verifier/backup-fetch.sh.j2
+    dest: /usr/local/sbin/backup-fetch
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the verifier's service
+  ansible.builtin.template:
+    src: systemd/periodic.service.j2
+    dest: /etc/systemd/system/backup-verify.service
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    item: "{{ _backup_verify_unit }}"
+  notify: Reload systemd
+
+- name: Write the verifier's timer
+  ansible.builtin.template:
+    src: systemd/periodic.timer.j2
+    dest: /etc/systemd/system/backup-verify.timer
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    item: "{{ _backup_verify_unit }}"
+  notify: Reload systemd
+
+- name: Reload systemd now
+  ansible.builtin.meta: flush_handlers
+
+- name: Verify on schedule
+  ansible.builtin.systemd_service:
+    name: backup-verify.timer
+    state: started
+    enabled: true

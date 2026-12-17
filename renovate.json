@@ -1,0 +1,39 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":semanticCommits", "helpers:pinGitHubActionDigests"],
+  "labels": ["dependencies"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "age, whose checksums bin/checksums then adds to vars/main.yml",
+      "managerFilePatterns": ["/^defaults/main\\.yml$/"],
+      "matchStrings": ["backup_age_version: (?<currentValue>v[0-9.]+)"],
+      "depNameTemplate": "FiloSottile/age",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "rclone, whose checksums bin/checksums then adds to vars/main.yml",
+      "managerFilePatterns": ["/^defaults/main\\.yml$/"],
+      "matchStrings": ["backup_rclone_version: (?<currentValue>v[0-9.]+)"],
+      "depNameTemplate": "rclone/rclone",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "The release the README tells people to install",
+      "managerFilePatterns": ["/^README\\.md$/"],
+      "matchStrings": ["src: git\\+https://github\\.com/zapotocnylubos/ansible-role-backup\\.git\\n\\s+version: (?<currentValue>v[0-9.]+)"],
+      "depNameTemplate": "zapotocnylubos/ansible-role-backup",
+      "datasourceTemplate": "github-tags"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The tools only lint and test; batch their updates weekly",
+      "matchManagers": ["pip_requirements", "pip-compile", "github-actions"],
+      "groupName": "tooling",
+      "schedule": ["before 6am on monday"]
+    }
+  ]
+}

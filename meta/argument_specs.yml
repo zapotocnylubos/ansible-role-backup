@@ -1,0 +1,83 @@
+---
+argument_specs:
+  main:
+    short_description: Encrypted backups a compromised server cannot read or delete.
+    description:
+      - Runs backup jobs on every host with backup_client, one SSH store on the host with backup_store, and restore checks on the host with backup_verifier.
+      - Options marked required with a part are checked when that part runs, since argument specs cannot express it.
+    options:
+      backup_client:
+        type: bool
+        description: Run backup jobs on this host. Set it in inventory.
+      backup_store:
+        type: bool
+        description: Run the store on this host. One host in the inventory. Set it in inventory.
+      backup_verifier:
+        type: bool
+        description: Run the restore checks on this host. Set it in inventory.
+      backup_secret:
+        type: str
+        no_log: true
+        description: Required. One secret for the fleet, at least 32 characters, from which every SSH key is derived. Keep it in Ansible Vault.
+      backup_host_label:
+        type: str
+        description: The name this host's backups are stored under. Unique in the fleet.
+      backup_store_host:
+        type: str
+        description: Where clients and the verifier reach the store's SSH. Empty uses the store's inventory host.
+      backup_store_port:
+        type: int
+        description: The store's SSH port.
+      backup_clients_group:
+        type: str
+        description: The inventory group whose hosts with backup_client are the store's clients.
+      backup_age_recipients:
+        type: list
+        elements: str
+        description: Required with the client. The age public keys every backup is encrypted to.
+      backup_jobs:
+        type: list
+        elements: dict
+        description: The backup jobs, as dictionaries with name, paths, exclude, command, restore_check and schedule.
+      backup_schedule:
+        type: str
+        description: When a job runs unless it sets schedule, as a systemd OnCalendar.
+      backup_client_key:
+        type: str
+        no_log: true
+        description: This host's own SSH private key (ed25519, OpenSSH format) instead of the derived one. Keep it in Ansible Vault.
+      backup_store_dir:
+        type: path
+        description: Where the store keeps the backups.
+      backup_retention_days:
+        type: int
+        description: How many days backups are kept, beyond a job's newest verified one and its newest backup_keep_last.
+      backup_keep_last:
+        type: int
+        description: How many of a job's newest backups are always kept.
+      backup_quota:
+        type: int
+        description: The most bytes a client may store; 0 for no limit.
+      backup_offsite:
+        type: dict
+        no_log: true
+        description: An rclone remote that every backup is copied to, with `path` for the destination within it.
+      backup_offsite_schedule:
+        type: str
+        description: When the off-site copy runs, as a systemd OnCalendar.
+      backup_age_identity:
+        type: str
+        no_log: true
+        description: Required with the verifier. The age identity it decrypts with. Keep it in Ansible Vault.
+      backup_verify_schedule:
+        type: str
+        description: When the restore checks run, as a systemd OnCalendar.
+      backup_restore_check_timeout:
+        type: str
+        description: How long a project's restore check may run, as a systemd time span.
+      backup_age_version:
+        type: str
+        description: The age release, with a checksum in vars/main.yml.
+      backup_rclone_version:
+        type: str
+        description: The rclone release, with a checksum in vars/main.yml.

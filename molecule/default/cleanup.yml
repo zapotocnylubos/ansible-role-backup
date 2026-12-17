@@ -1,0 +1,20 @@
+---
+- name: Cleanup
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Stop every backup unit  # noqa: command-instead-of-module
+      ansible.builtin.shell: systemctl stop 'backup*' || true
+      changed_when: true
+
+    - name: Remove the role's files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /srv/backup
+        - /srv/offsite
+        - /srv/app
+        - /etc/backup
+        - /usr/local/lib/backup

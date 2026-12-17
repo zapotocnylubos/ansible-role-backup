@@ -1,0 +1,14 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# Copies every stored backup off-site. A copy, never a sync: what the store deletes, by retention or by an
+# attacker, stays off-site until the off-site provider's own lifecycle rule removes it.
+set -euo pipefail
+# shellcheck source=/usr/local/lib/backup/metrics.sh
+source {{ _backup_lib }}/metrics.sh
+
+started=$(date +%s)
+trap 'backup_report offsite 0 "$started" </dev/null' EXIT
+{{ _backup_rclone }} copy --config /etc/backup/rclone.conf --immutable --no-update-modtime \
+  --include '/*/*/*.tar.zst.age' {{ backup_store_dir }}/data "offsite:{{ backup_offsite.path | default('') }}"
+trap - EXIT
+backup_report offsite 1 "$started" </dev/null
