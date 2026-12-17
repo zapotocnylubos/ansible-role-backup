@@ -293,6 +293,8 @@
       ansible.builtin.shell: |
         set -euo pipefail
         dir={{ data }}/files
+        # At least backup_keep_last (3) recent backups, so the old ones are past the newest few.
+        for n in 1 2 3; do systemctl start --wait backup@files; done
         rm -f "$dir"/*.verified
         for name in 20200101T000000Z 20200102T000000Z 20200103T000000Z; do
           echo old > "$dir/$name.tar.zst.age"
