@@ -10,6 +10,8 @@
   loop:
     - /etc/backup
     - "{{ _backup_lib }}"
+    # The monitoring role's textfile directory, which the sandboxed units must find in place.
+    - "{{ _backup_textfile_dir }}"
 
 - name: Write the metrics helper
   ansible.builtin.template:

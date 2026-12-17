@@ -4,13 +4,14 @@
   become: true
   gather_facts: false
   tasks:
-    - name: Create the data's directory
+    - name: Create the data's and the off-site copy's directories
       ansible.builtin.file:
-        path: /srv/app/files
+        path: "{{ item }}"
         state: directory
         owner: root
         group: root
         mode: "0755"
+      loop: [/srv/app/files, /srv/offsite]
 
     - name: Create the data the jobs back up
       ansible.builtin.copy:

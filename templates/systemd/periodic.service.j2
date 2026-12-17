@@ -10,5 +10,12 @@ Nice=19
 IOSchedulingClass=idle
 ProtectSystem=strict
 ReadWritePaths={{ item.writes | join(' ') }}
+{% if item.state is defined %}
+StateDirectory={{ item.state }}
+{% endif %}
+{% if item.cache is defined %}
+CacheDirectory={{ item.cache }}
+Environment=RCLONE_CACHE_DIR=/var/cache/{{ item.cache }}
+{% endif %}
 PrivateTmp=true
 NoNewPrivileges=true

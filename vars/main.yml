@@ -85,11 +85,14 @@ _backup_offsite_units:
     description: Copy the backups off-site
     exec: "{{ _backup_lib }}/offsite"
     schedule: "{{ backup_offsite_schedule }}"
-    writes: ["{{ _backup_textfile_dir }}", /root/.cache]
+    # A local remote (as in the tests) is written to as well.
+    writes: "{{ [_backup_textfile_dir] + ([backup_offsite.path] if backup_offsite.type | default('') == 'local' else []) }}"
+    cache: backup-offsite
 _backup_verify_unit:
   name: backup-verify
   description: Check that the newest backups restore
   exec: "{{ _backup_lib }}/verify"
   schedule: "{{ backup_verify_schedule }}"
   delay: 1h
-  writes: [/var/lib/backup-verifier, "{{ _backup_textfile_dir }}"]
+  writes: ["{{ _backup_textfile_dir }}"]
+  state: backup-verifier

@@ -14,7 +14,7 @@
 
     # A client holds public keys only, so it cannot read its own older backups.
     - name: No identity is anywhere on a client
-      ansible.builtin.command: grep -rl AGE-SECRET-KEY /etc/backup /usr/local/lib/backup
+      ansible.builtin.command: grep -rlI AGE-SECRET-KEY- /etc/backup /usr/local/lib/backup
       register: verify_identity
       changed_when: false
       failed_when: verify_identity.rc != 1
