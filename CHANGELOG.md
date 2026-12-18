@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 (2026-12-18)
+
+- Docs: a recipe for a store that also runs the baseline role.
+
 ## 1.0.0 (2026-12-17)
 
 - A client on every server: jobs of paths and a command's dump, tarred, compressed with zstd, encrypted with age

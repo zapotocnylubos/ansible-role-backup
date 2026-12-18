@@ -51,7 +51,7 @@ simple and robust, at the cost of storage (see [Sizing](#sizing)).
 roles:
   - name: zapotocnylubos.backup
     src: git+https://github.com/zapotocnylubos/ansible-role-backup.git
-    version: v1.0.0
+    version: v1.0.1
 ```
 
 The role needs no collection.
@@ -199,6 +199,18 @@ also refuses uploads of jobs the inventory does not list for the client, and upl
 **A large dataset.** Every run is a full archive, so big, slowly changing data may want a weekly `schedule`. The
 monitoring role's BackupMissed expects a success every day (`monitoring_backup_max_age`, 26 hours, one value for
 every backup), so a weekly job needs it raised there.
+
+**With [`zapotocnylubos.baseline`](https://github.com/zapotocnylubos/ansible-role-baseline)** on the store, let the clients log in as `backup-store`, on the port sshd listens on, from where they
+connect:
+
+```yaml
+# host_vars/backup.yml
+baseline_ssh_users:
+  - backup-store
+backup_store_port: 22    # baseline_ssh_port
+```
+
+The clients' addresses or interface must be in `baseline_ssh_from`.
 
 **Replacing one server's key**, as when it was taken over: give it its own `backup_client_key` (an unencrypted
 ed25519 key from `ssh-keygen -t ed25519`, in Vault) and apply it and the store. Changing `backup_secret` replaces
