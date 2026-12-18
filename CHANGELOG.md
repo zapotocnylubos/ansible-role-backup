@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2 (2026-12-18)
+
+- Docs: one wording for the size of a setup, from one server to a fleet.
+
 ## 1.0.1 (2026-12-18)
 
 - Docs: a recipe for a store that also runs the baseline role.

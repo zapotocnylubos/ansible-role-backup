@@ -3,7 +3,7 @@
 [![CI](https://github.com/zapotocnylubos/ansible-role-backup/actions/workflows/ci.yml/badge.svg)](https://github.com/zapotocnylubos/ansible-role-backup/actions/workflows/ci.yml)
 
 Backups that a server which has been taken over cannot read, change or delete, with every run reported to the
-monitoring and every backup proven restorable. For a homelab of three machines or a company's servers.
+monitoring and every backup proven restorable. From one server to a fleet.
 
 - **Client** on every server: a job tars its files (and what its own command dumps), compresses them with zstd,
   encrypts them with [age](https://age-encryption.org) to public keys and streams them over SSH to the store.
@@ -51,7 +51,7 @@ simple and robust, at the cost of storage (see [Sizing](#sizing)).
 roles:
   - name: zapotocnylubos.backup
     src: git+https://github.com/zapotocnylubos/ansible-role-backup.git
-    version: v1.0.1
+    version: v1.0.2
 ```
 
 The role needs no collection.
