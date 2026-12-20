@@ -1,6 +1,7 @@
 ---
-# Two clients, Debian 12 and 13, each a container booted with systemd on the runner's Docker, backing up over SSH to
-# the runner, which is the store and the verifier. Classic age keys, where the default scenario uses post-quantum.
+# A store, which is also the verifier, on Ubuntu 24.04, and three clients, Debian 12 and 13 and Ubuntu 24.04, each a
+# container booted with systemd on a network of their own, the clients reaching the store by its address there.
+# Classic age keys, where the default scenario uses post-quantum. Docker underneath.
 ansible:
   cfg:
     defaults:
@@ -12,11 +13,11 @@ ansible:
         - --diff
         - --inventory=${MOLECULE_SCENARIO_DIRECTORY}/inventory.yml
   playbooks:
-    create: create.yml
+    create: ../default/create.yml
     prepare: prepare.yml
     converge: ../default/converge.yml
     verify: verify.yml
-    destroy: destroy.yml
+    destroy: ../default/destroy.yml
 
 scenario:
   name: fleet
@@ -24,7 +25,9 @@ scenario:
     - destroy
     - create
     - prepare
+    - check
     - converge
     - idempotence
+    - check
     - verify
     - destroy

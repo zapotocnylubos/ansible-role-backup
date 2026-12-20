@@ -1,15 +1,4 @@
 ---
-- name: Prepare
-  hosts: store
-  become: true
-  gather_facts: false
-  tasks:
-    # The clients reach the runner's SSH through the Docker bridge.
-    - name: Install the SSH server on the runner
-      ansible.builtin.apt:
-        name: openssh-server
-        state: present
-
 - name: Prepare the clients
   hosts: clients
   become: true

@@ -2,38 +2,55 @@
 # The settings are inventory variables, because the store and the verifier read every client's through hostvars.
 all:
   vars:
+    molecule_network: backup-test
+    molecule_subnet: 10.89.110.0/24
+    molecule_store_ip: 10.89.110.10
     backup_secret: molecule-secret-not-for-production-0123456789
     molecule_keys: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/molecule/keys"
     # Post-quantum keys, made with age-keygen -pq.
     backup_age_recipients:
       - "{{ lookup('ansible.builtin.file', molecule_keys ~ '/pq-offline.pub') }}"
       - "{{ lookup('ansible.builtin.file', molecule_keys ~ '/pq-verifier.pub') }}"
-  hosts:
-    instance:
-      ansible_connection: local
-      backup_store: true
-      backup_verifier: true
-      backup_client: true
-      backup_store_host: 127.0.0.1
-      backup_age_identity: "{{ lookup('ansible.builtin.file', molecule_keys ~ '/pq-verifier.key') }}"
-      # Room for the small jobs, not for `big`.
-      backup_quota: 1000000
-      backup_offsite:
-        type: local
-        path: /srv/offsite
-      backup_jobs:
-        - name: files
-          paths: [/srv/app/files]
-          exclude: ["*.tmp"]
-        - name: db
-          # A setuid-root file too, which the verifier must not restore as one.
-          command: printf 'molecule-db-row\n' > "$BACKUP_DIR/db.sql" && install -m 4755 /bin/true "$BACKUP_DIR/suid"
-          restore_check: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/restore-check-db.sh"
-        # Fails inside a pipe, which must fail the job.
-        - name: broken
-          command: false | cat > "$BACKUP_DIR/never.txt"
-        # Named like the store's own metrics, which it must not overwrite.
-        - name: store
-          paths: [/srv/app/files]
-        - name: big
-          command: head -c 3000000 /dev/urandom > "$BACKUP_DIR/random.bin"
+    # By its address on the test network, as a server reaches a store on its own network.
+    backup_store_host: "{{ molecule_store_ip }}"
+    # Room for the small jobs, not for `big`.
+    backup_quota: 1000000
+  children:
+    hosts_under_test:
+      vars:
+        # On the group, not on all: the implicit localhost that delegated tasks run on must stay local.
+        ansible_connection: community.docker.docker
+        molecule_image: debian:13
+      hosts:
+        # The store and the verifier, and a client of itself too, as a single server is.
+        store:
+          ansible_host: backup-test-store
+          molecule_ip: "{{ molecule_store_ip }}"
+          backup_store: true
+          backup_verifier: true
+          backup_client: true
+          backup_age_identity: "{{ lookup('ansible.builtin.file', molecule_keys ~ '/pq-verifier.key') }}"
+          backup_offsite:
+            type: local
+            path: /srv/offsite
+          backup_jobs:
+            # Named like the store's own metrics, which it must not overwrite.
+            - name: store
+              paths: [/srv/app/files]
+        client:
+          ansible_host: backup-test-client
+          molecule_ip: 10.89.110.20
+          backup_client: true
+          backup_jobs:
+            - name: files
+              paths: [/srv/app/files]
+              exclude: ["*.tmp"]
+            - name: db
+              # A setuid-root file too, which the verifier must not restore as one.
+              command: printf 'molecule-db-row\n' > "$BACKUP_DIR/db.sql" && install -m 4755 /bin/true "$BACKUP_DIR/suid"
+              restore_check: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/restore-check-db.sh"
+            # Fails inside a pipe, which must fail the job.
+            - name: broken
+              command: false | cat > "$BACKUP_DIR/never.txt"
+            - name: big
+              command: head -c 3000000 /dev/urandom > "$BACKUP_DIR/random.bin"

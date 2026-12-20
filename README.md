@@ -29,13 +29,6 @@ monitoring and every backup proven restorable. From one server to a fleet.
 - One secret in Vault derives every SSH key; no key is made or copied by hand. Release binaries pinned by checksum,
   tested together in CI on every change; safe to run again.
 
-## Why not restic, borg or kopia
-
-They encrypt with one symmetric key that both writes and reads the repository, so a server that can make backups
-can also read every older one, and usually delete them. Duplicity can encrypt to a public key but restores through
-chains of increments; tarsnap has write-only keys but is a paid service. This role makes a full archive each run:
-simple and robust, at the cost of storage (see [Sizing](#sizing)).
-
 ## Requirements
 
 - Debian 12 or 13, or Ubuntu 24.04, on every host. No Docker.
@@ -111,6 +104,37 @@ the store and the verifier too when you add a server or a job: they learn the fl
 Running it on the store is the simple setup. To keep the store itself unable to read anything, run the verifier on
 another host (`backup_verifier: true` there, with the same `backup_age_identity`).
 
+## Options
+
+Each is in [`defaults/main.yml`](defaults/main.yml) with a comment, and in
+[`meta/argument_specs.yml`](meta/argument_specs.yml). Set them in inventory (see [Quick start](#quick-start)).
+
+| Variable                       | Default        | What it does                                                           |
+| ------------------------------ | -------------- | ---------------------------------------------------------------------- |
+| `backup_client`                | `false`        | Run backup jobs on this host.                                          |
+| `backup_store`                 | `false`        | Run the store on this host (one in the inventory).                     |
+| `backup_verifier`              | `false`        | Run the restore checks on this host.                                   |
+| `backup_secret`                | required       | The fleet's secret, from which every SSH key is derived. In Vault.     |
+| `backup_host_label`            | inventory name | The name a client's backups are stored under. Unique in the fleet.     |
+| `backup_store_host`            | store's host   | Where the store is reached, when not by its inventory address.         |
+| `backup_store_port`            | `22`           | The store's SSH port.                                                  |
+| `backup_clients_group`         | `all`          | The group whose hosts with `backup_client` are the store's clients.    |
+| `backup_age_recipients`        | required       | The public keys backups are encrypted to.                              |
+| `backup_jobs`                  | `[]`           | The jobs; see [Jobs](#jobs).                                           |
+| `backup_schedule`              | `daily`        | When a job runs unless it sets `schedule`, as a systemd OnCalendar.    |
+| `backup_client_key`            | `""`           | One host's own SSH key instead of the derived one. In Vault.           |
+| `backup_store_dir`             | `/srv/backup`  | Where the store keeps the backups.                                     |
+| `backup_retention_days`        | `30`           | How long backups are kept.                                             |
+| `backup_keep_last`             | `3`            | A job's newest backups that are always kept.                           |
+| `backup_quota`                 | `0`            | The most bytes a client may store, 0 for no limit; per host to differ. |
+| `backup_offsite`               | `{}`           | An rclone remote every backup is copied to.                            |
+| `backup_offsite_schedule`      | `hourly`       | When the off-site copy runs.                                           |
+| `backup_age_identity`          | required       | The verifier's private key. In Vault.                                  |
+| `backup_verify_schedule`       | `daily`        | When the verifier checks the newest backups.                           |
+| `backup_restore_check_timeout` | `30min`        | How long a project's restore check may run.                            |
+| `backup_age_version`           | pinned         | The age release installed, checked against `vars/main.yml`.            |
+| `backup_rclone_version`        | pinned         | The rclone release installed on the store for the off-site copy.       |
+
 ## Jobs
 
 | Key             | What it does                                                                               |
@@ -138,27 +162,6 @@ grep -q 'CREATE TABLE public.orders' "$RESTORE_DIR/dump/shop.sql"
 ```
 
 Run a job by hand with `systemctl start --wait backup@db`.
-
-## Options
-
-The ones you are most likely to change. Every option is in [`defaults/main.yml`](defaults/main.yml) and described in
-[`meta/argument_specs.yml`](meta/argument_specs.yml).
-
-| Variable                  | Default     | What it does                                                          |
-| ------------------------- | ----------- | --------------------------------------------------------------------- |
-| `backup_client`           | `false`     | Run backup jobs on this host.                                          |
-| `backup_store`            | `false`     | Run the store on this host (one in the inventory).                    |
-| `backup_verifier`         | `false`     | Run the restore checks on this host.                                  |
-| `backup_secret`           | required    | The fleet's secret, from which every SSH key is derived. In Vault.    |
-| `backup_age_recipients`   | required    | The public keys backups are encrypted to.                             |
-| `backup_age_identity`     | required    | The verifier's private key. In Vault.                                 |
-| `backup_jobs`             | `[]`        | The jobs.                                                             |
-| `backup_store_host`       | store's host | Where the store is reached, when not by its inventory address.       |
-| `backup_retention_days`   | `30`        | How long backups are kept.                                            |
-| `backup_keep_last`        | `3`         | A job's newest backups that are always kept.                          |
-| `backup_quota`            | `0`         | The most bytes a client may store; per host to differ.                |
-| `backup_offsite`          | `{}`        | An rclone remote every backup is copied to.                           |
-| `backup_client_key`       | `""`        | One host's own SSH key instead of the derived one. In Vault.          |
 
 ## Restoring
 
@@ -263,6 +266,13 @@ gigabytes; larger, slowly changing data wants a weekly schedule.
 - **A job's dump** is in the clear in `/var/lib/backup/<job>` while it runs, readable by root only, and removed
   when the run ends.
 
+## Why not restic, borg or kopia
+
+They encrypt with one symmetric key that both writes and reads the repository, so a server that can make backups
+can also read every older one, and usually delete them. Duplicity can encrypt to a public key but restores through
+chains of increments; tarsnap has write-only keys but is a paid service. This role makes a full archive each run:
+simple and robust, at the cost of storage (see [Sizing](#sizing)).
+
 ## Keeping it current
 
 The versions of age and rclone are pinned in [`defaults/main.yml`](defaults/main.yml), with their checksums in
@@ -273,14 +283,41 @@ to the same pull request. Install the Renovate GitHub app on the repository to t
 ## Development
 
 ```sh
-bin/setup                   # the pinned tools in .venv, and the collections
+bin/setup                                       # the pinned tools in .venv, and the collections
 .venv/bin/yamllint .
 .venv/bin/ansible-lint
-.venv/bin/molecule test     # runs the role against this machine: use a throwaway VM
+.venv/bin/molecule test                         # needs Docker: the hosts are privileged containers
+.venv/bin/molecule test --scenario-name fleet
 ```
 
-CI runs the same on every push: the `default` scenario on the runner as store, verifier and client, and `fleet`
-with two Debian containers as clients of the runner.
+CI runs the same on every push. Each host is a container booted with systemd, on a network of the scenario's own;
+each scenario checks that check mode neither fails nor changes anything on fresh and on converged hosts, and that a
+second run changes nothing.
+
+`default` has two Debian 13 hosts: a store that is also the verifier and a client of itself, and a client that
+reaches it by its address on the network, with post-quantum keys. It tests that:
+
+- every installed script passes shellcheck;
+- good jobs succeed and report in the monitoring role's contract; a command that fails inside a pipe fails its job,
+  which stores nothing; a job over its quota is refused and leaves nothing; a failed run keeps the time of the last
+  success;
+- an off-site backup restores with the offline key and age, zstd and tar alone, the command above, and
+  `backup-fetch` returns a job's dump;
+- a client's key cannot list, read or mark backups, escape a path, run a command, use sftp or scp or forward a port;
+  an upload cut off midway is never kept; the store refuses a job the client does not have and an upload too small
+  to be a backup; parallel uploads cannot share out the quota; committing an upload that does not exist fails at
+  once; a job's working directory is root's alone;
+- the verifier restores the good jobs and fails the ones without a backup, without restoring a setuid file as one
+  or letting a check that reads stdin swallow the others; a damaged backup fails its check and a passing one is
+  marked verified; a backup that expands past its limit fails its check; a check that finds the wrong content fails;
+- retention keeps a job's newest verified backup and its newest few and removes the rest, stale uploads and the
+  backups of a job no longer configured; the store reports each client's usage and each job's newest backup;
+  the off-site copy keeps what the store deletes; a job named like the store's metrics keeps its own beside them;
+- a removed job leaves no timer, settings or metrics.
+
+`fleet` has a store and verifier on Ubuntu 24.04 and clients on Debian 12, Debian 13 and Ubuntu 24.04, with classic
+keys. It tests that each client's backups are stored under its own name and hold its own files, and restore on the
+verifier; that no client holds an identity; and that a client's key may only add backups.
 
 ## License
 

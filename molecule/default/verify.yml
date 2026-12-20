@@ -1,30 +1,32 @@
 ---
-- name: Verify
-  hosts: all
+# The store keeps the client's backups under its name; the client reaches the store by its address on the network.
+# systemctl start --wait runs a job and returns its result, as the README tells people to run one by hand.
+- name: Verify the installed scripts
+  hosts: hosts_under_test
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Find the installed scripts
+      ansible.builtin.find:
+        paths: [/usr/local/lib/backup, /usr/local/sbin]
+        patterns: [metrics.sh, run, receive, maintain, offsite, verify, backup-fetch]
+      register: verify_scripts
+
+    - name: Every installed script passes shellcheck
+      ansible.builtin.command: shellcheck --external-sources {{ verify_scripts.files | map(attribute='path') | join(' ') }}
+      changed_when: false
+
+- name: Verify the jobs
+  hosts: client
   become: true
   gather_facts: false
   vars:
     data: /srv/backup/data/{{ inventory_hostname }}
     textfile: /var/lib/monitoring/textfile
-    ssh: >-
-      ssh -o BatchMode=yes -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/backup/known_hosts
-      -o HostKeyAlgorithms=ssh-ed25519
-    as_client: "{{ ssh }} -i /etc/backup/client_key backup-store@127.0.0.1"
-    molecule_keys: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/molecule/keys"
-  # systemctl start --wait runs a job and returns its result, as the README tells people to run one by hand.
   tasks:
-    - name: Every installed script passes shellcheck
-      ansible.builtin.command: >-
-        shellcheck --external-sources /usr/local/lib/backup/metrics.sh /usr/local/lib/backup/run
-        /usr/local/lib/backup/receive /usr/local/lib/backup/maintain /usr/local/lib/backup/offsite
-        /usr/local/lib/backup/verify /usr/local/sbin/backup-fetch
-      changed_when: false
-
-    # --- Jobs -------------------------------------------------------------------------------------
-
     - name: Run the jobs, the way their timers do  # noqa: command-instead-of-module
       ansible.builtin.command: systemctl start --wait backup@{{ item }}
-      loop: [files, db, broken, big, store]
+      loop: [files, db, broken, big]
       register: verify_runs
       changed_when: true
       failed_when: false
@@ -32,7 +34,7 @@
     - name: The good jobs succeed, the broken and the oversized one fail
       ansible.builtin.assert:
         that:
-          - verify_runs.results | selectattr('rc', 'equalto', 0) | map(attribute='item') | list == ['files', 'db', 'store']
+          - verify_runs.results | selectattr('rc', 'equalto', 0) | map(attribute='item') | list == ['files', 'db']
         fail_msg: "{{ verify_runs.results | map(attribute='item') | zip(verify_runs.results | map(attribute='rc')) | list | to_json }}"
 
     - name: Read the jobs' metrics
@@ -56,16 +58,21 @@
           - metrics.big is search('backup_last_run_success{backup="big"} 0')
         fail_msg: "{{ metrics | string }}"
 
-    - name: The oversized job was refused for the quota, and left nothing behind
-      ansible.builtin.shell: |
-        set -euo pipefail
-        journalctl -u backup@big --no-pager | grep -q 'quota of 1000000 bytes'
-        test -z "$(find {{ data }} -path '*/big/*' -type f)"
+    - name: The oversized job was refused for the quota
+      ansible.builtin.shell: set -o pipefail; journalctl -u backup@big --no-pager | grep 'quota of 1000000 bytes' > /dev/null
       args:
         executable: /bin/bash
       changed_when: false
 
+    - name: The oversized job left nothing on the store
+      delegate_to: store
+      ansible.builtin.command: find {{ data }} -path '*/big/*' -type f
+      register: verify_big_files
+      changed_when: false
+      failed_when: verify_big_files.stdout | length > 0
+
     - name: A failed job stores nothing
+      delegate_to: store
       ansible.builtin.command: find {{ data }}/broken -type f
       register: verify_broken_files
       changed_when: false
@@ -86,8 +93,13 @@
         executable: /bin/bash
       changed_when: true
 
-    # --- Restoring --------------------------------------------------------------------------------
-
+- name: Verify restoring
+  hosts: store
+  become: true
+  gather_facts: false
+  vars:
+    molecule_keys: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/molecule/keys"
+  tasks:
     - name: Copy the backups off-site  # noqa: command-instead-of-module
       ansible.builtin.command: systemctl start --wait backup-offsite
       changed_when: true
@@ -105,7 +117,7 @@
       ansible.builtin.shell: |
         set -euo pipefail
         rm -rf /tmp/restore
-        file=$(ls /srv/offsite/{{ inventory_hostname }}/files/*.tar.zst.age | tail -n 1)
+        file=$(ls /srv/offsite/client/files/*.tar.zst.age | tail -n 1)
         cd /tmp
         mkdir -p /tmp/restore
         age -d -i offline.key < "$file" | zstd -d | tar -x -C /tmp/restore
@@ -118,16 +130,26 @@
     - name: The restore helper returns the command's dump
       ansible.builtin.shell: |
         set -euo pipefail
-        backup-fetch {{ inventory_hostname }} db | tar -xO dump/db.sql | grep -qx molecule-db-row
+        backup-fetch client db | tar -xO dump/db.sql | grep -qx molecule-db-row
         rm -rf /tmp/restore && mkdir -p /tmp/restore
-        backup-fetch {{ inventory_hostname }} db | tar -x -C /tmp/restore
+        backup-fetch client db | tar -x -C /tmp/restore
         test -f /tmp/restore/dump/db.sql
       args:
         executable: /bin/bash
       changed_when: false
 
-    # --- What a client's key cannot do ------------------------------------------------------------
-
+- name: Verify what a client's key cannot do
+  hosts: client
+  become: true
+  gather_facts: false
+  vars:
+    data: /srv/backup/data/{{ inventory_hostname }}
+    ssh: >-
+      ssh -o BatchMode=yes -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/backup/known_hosts
+      -o HostKeyAlgorithms=ssh-ed25519
+    as_client: "{{ ssh }} -i /etc/backup/client_key backup-store@{{ molecule_store_ip }}"
+    client_opts: -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/backup/known_hosts -i /etc/backup/client_key
+  tasks:
     - name: A client cannot read, list, mark or escape
       ansible.builtin.shell: "{{ as_client }} {{ item | quote }} < /dev/null"
       loop:
@@ -143,7 +165,8 @@
       changed_when: false
       failed_when: verify_attacks.rc == 0
 
-    - name: Nothing an attack tried ran
+    - name: Nothing an attack tried ran on the store
+      delegate_to: store
       ansible.builtin.stat:
         path: /tmp/pwned
       register: verify_pwned
@@ -152,26 +175,40 @@
     - name: A client cannot use sftp, scp or forward a port  # noqa: command-instead-of-shell risky-shell-pipe
       ansible.builtin.shell: "{{ item }}"
       loop:
-        - "echo ls | sftp -b - -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/backup/known_hosts -i /etc/backup/client_key backup-store@127.0.0.1"
-        - "scp -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/backup/known_hosts -i /etc/backup/client_key backup-store@127.0.0.1:/etc/passwd /tmp/x"
-        - "{{ ssh }} -i /etc/backup/client_key -W 127.0.0.1:22 backup-store@127.0.0.1 < /dev/null | grep -q SSH-"
+        - "echo ls | sftp -b - {{ client_opts }} backup-store@{{ molecule_store_ip }}"
+        - "scp {{ client_opts }} backup-store@{{ molecule_store_ip }}:/etc/passwd /tmp/x"
+        - "{{ ssh }} -i /etc/backup/client_key -W 127.0.0.1:22 backup-store@{{ molecule_store_ip }} < /dev/null | grep -q SSH-"
       register: verify_channels
       changed_when: false
       failed_when: verify_channels.rc == 0
 
-    - name: An upload cut off midway is never kept
+    - name: Count the stored backups before an upload is cut off
+      delegate_to: store
+      ansible.builtin.shell: set -o pipefail; find {{ data }}/files -name '*.tar.zst.age' | wc -l
+      args:
+        executable: /bin/bash
+      register: verify_before_cut
+      changed_when: false
+
+    - name: Cut an upload off midway
       ansible.builtin.shell: |
         set -uo pipefail
-        before=$(find {{ data }}/files -name '*.tar.zst.age' | wc -l)
         ( head -c 100000 /dev/urandom; sleep 30 ) | {{ as_client }} put files &
         sleep 3
         kill %1
         sleep 1
-        after=$(find {{ data }}/files -name '*.tar.zst.age' | wc -l)
-        test "$before" = "$after"
       args:
         executable: /bin/bash
       changed_when: false
+
+    - name: An upload cut off midway is never kept
+      delegate_to: store
+      ansible.builtin.shell: set -o pipefail; find {{ data }}/files -name '*.tar.zst.age' | wc -l
+      args:
+        executable: /bin/bash
+      register: verify_after_cut
+      changed_when: false
+      failed_when: verify_after_cut.stdout != verify_before_cut.stdout
 
     - name: A client cannot add a job it does not have, nor an upload too small to be a backup
       ansible.builtin.shell: "set -o pipefail; {{ item.data }} | {{ as_client }} put {{ item.job }}"
@@ -193,13 +230,18 @@
           head -c 600000 /dev/urandom | {{ as_client }} put files > /tmp/put-$n.out 2>&1 &
         done
         wait
-        find {{ data }} -name '.partial-*' -delete
         # An accepted upload is answered with "<id> <bytes>".
         test "$(cat /tmp/put-[123].out | grep -cE '^[0-9a-f]{16} [0-9]+$')" -le 1
         grep -q 'quota of 1000000 bytes' /tmp/put-[123].out
       args:
         executable: /bin/bash
       changed_when: false
+
+    # Never committed, they would count against the quota for an hour.
+    - name: Remove the parallel uploads from the store
+      delegate_to: store
+      ansible.builtin.command: find {{ data }} -name '.partial-*' -delete
+      changed_when: true
 
     - name: Committing an upload that does not exist fails at once
       ansible.builtin.command: timeout 20 {{ as_client }} commit files 0123456789abcdef
@@ -213,8 +255,15 @@
       register: verify_dump_dir
       failed_when: verify_dump_dir.stat.mode != '0700'
 
-    # --- The verifier -----------------------------------------------------------------------------
-
+- name: Verify the verifier and the store's upkeep
+  hosts: store
+  become: true
+  gather_facts: false
+  vars:
+    data: /srv/backup/data/client
+    textfile: /var/lib/monitoring/textfile
+    restore: restore/client
+  tasks:
     - name: Check the newest backups  # noqa: command-instead-of-module
       ansible.builtin.command: systemctl start --wait backup-verify
       changed_when: true
@@ -228,7 +277,6 @@
     - name: The good jobs restore, the ones without a backup fail
       vars:
         metrics: "{{ verify_restore_metrics.content | b64decode }}"
-        restore: restore/{{ inventory_hostname }}
       ansible.builtin.assert:
         that:
           - metrics is search('backup_last_run_success{backup="' ~ restore ~ '/files"} 1')
@@ -251,28 +299,37 @@
         chown backup-store: "$damaged"
         systemctl start --wait backup-verify
         rm -f "$damaged"
-        grep -qx 'backup_last_run_success{backup="restore/{{ inventory_hostname }}/files"} 0' \
-          {{ textfile }}/backup-restore.prom
+        grep -qx 'backup_last_run_success{backup="{{ restore }}/files"} 0' {{ textfile }}/backup-restore.prom
         systemctl start --wait backup-verify
       args:
         executable: /bin/bash
       changed_when: true
 
     # A small, valid backup that would expand to far more than it could hold: anyone with the public key can make one.
-    - name: A backup that expands past its limit fails its check instead of filling the disk
+    - name: The client uploads a backup that expands far past its size
+      delegate_to: client
+      vars:
+        as_client: >-
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/backup/known_hosts
+          -i /etc/backup/client_key backup-store@{{ molecule_store_ip }}
       ansible.builtin.shell: |
         set -euo pipefail
         mkdir -p /tmp/bomb && truncate -s 100M /tmp/bomb/zeros
         answer=$(tar -C /tmp/bomb -c zeros | zstd -q -19 |
-          /usr/local/lib/backup/age-v1.4.0/age -R /etc/backup/recipients.txt | {{ as_client }} put files)
+          /usr/local/lib/backup/age-*/age -R /etc/backup/recipients.txt | {{ as_client }} put files)
         {{ as_client }} commit files "${answer%% *}"
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: A backup that expands past its limit fails its check instead of filling the disk
+      ansible.builtin.shell: |
+        set -euo pipefail
         systemctl start --wait backup-verify
-        grep -qx 'backup_last_run_success{backup="restore/{{ inventory_hostname }}/files"} 0' \
-          {{ textfile }}/backup-restore.prom
+        grep -qx 'backup_last_run_success{backup="{{ restore }}/files"} 0' {{ textfile }}/backup-restore.prom
         rm -f "$(ls {{ data }}/files/*.tar.zst.age | tail -n 1)"
         systemctl start --wait backup-verify
-        grep -qx 'backup_last_run_success{backup="restore/{{ inventory_hostname }}/files"} 1' \
-          {{ textfile }}/backup-restore.prom
+        grep -qx 'backup_last_run_success{backup="{{ restore }}/files"} 1' {{ textfile }}/backup-restore.prom
       args:
         executable: /bin/bash
       changed_when: true
@@ -280,33 +337,35 @@
     - name: A restore check that finds the wrong content fails
       ansible.builtin.shell: |
         set -euo pipefail
-        check=/usr/local/lib/backup/restore-checks/{{ inventory_hostname }}/db
+        check=/usr/local/lib/backup/restore-checks/client/db
         cp "$check" /tmp/check.saved
         printf '#!/bin/sh\ngrep -qx something-else "$RESTORE_DIR/dump/db.sql"\n' > "$check"
         systemctl start --wait backup-verify
         cp /tmp/check.saved "$check"
-        grep -qx 'backup_last_run_success{backup="restore/{{ inventory_hostname }}/db"} 0' \
-          {{ textfile }}/backup-restore.prom
+        grep -qx 'backup_last_run_success{backup="{{ restore }}/db"} 0' {{ textfile }}/backup-restore.prom
       args:
         executable: /bin/bash
       changed_when: true
 
-    # --- The store's upkeep -----------------------------------------------------------------------
+    # At least backup_keep_last (3) recent backups, so the old ones made below are past the newest few.
+    - name: The client makes a few recent backups  # noqa: command-instead-of-module
+      delegate_to: client
+      ansible.builtin.command: systemctl start --wait backup@files
+      loop: [1, 2, 3]
+      changed_when: true
 
     # The newest verified backup is an old one, as after an attacker has uploaded a run of newer junk.
     - name: Retention keeps a job's newest verified backup and its newest few, and removes the rest
       ansible.builtin.shell: |
         set -euo pipefail
         dir={{ data }}/files
-        # At least backup_keep_last (3) recent backups, so the old ones are past the newest few.
-        for n in 1 2 3; do systemctl start --wait backup@files; done
-        rm -f "$dir"/*.verified
+        rm -f {{ data }}/files/*.verified
         for name in 20200101T000000Z 20200102T000000Z 20200103T000000Z; do
           echo old > "$dir/$name.tar.zst.age"
           touch -d '40 days ago' "$dir/$name.tar.zst.age"
         done
         touch "$dir/20200102T000000Z.tar.zst.age.verified"
-        recent=$(find "$dir" -name '2026*.tar.zst.age' | wc -l)
+        recent=$(find "$dir" -name '*.tar.zst.age' ! -name '2020*' | wc -l)
         # A job no longer configured ages out entirely.
         mkdir -p {{ data }}/gone
         echo old > {{ data }}/gone/20200101T000000Z.tar.zst.age
@@ -319,7 +378,7 @@
         test ! -e "$dir/20200101T000000Z.tar.zst.age"
         test ! -e "$dir/20200103T000000Z.tar.zst.age"
         test ! -e "$dir/.partial-0123456789abcdef"
-        test "$(find "$dir" -name '2026*.tar.zst.age' | wc -l)" = "$recent"
+        test "$(find "$dir" -name '*.tar.zst.age' ! -name '2020*' | wc -l)" = "$recent"
         test ! -e {{ data }}/gone
       args:
         executable: /bin/bash
@@ -333,15 +392,14 @@
     - name: The store reports each client's usage and each job's newest backup
       vars:
         metrics: "{{ verify_store_metrics.content | b64decode }}"
-        host: "{{ inventory_hostname }}"
       ansible.builtin.assert:
         that:
-          - metrics is search('backup_store_newest_timestamp_seconds{client="' ~ host ~ '",backup="files"} [1-9]')
-          - metrics is search('backup_store_newest_timestamp_seconds{client="' ~ host ~ '",backup="broken"} 0')
-          - metrics is search('backup_store_quota_bytes{client="' ~ host ~ '"} 1000000')
-          - metrics is search('backup_store_used_bytes{client="' ~ host ~ '"} [1-9]')
-          - metrics is search('backup_last_success_timestamp_seconds{backup="stored/' ~ host ~ '/files"} [1-9]')
-          - metrics is search('backup_last_success_timestamp_seconds{backup="stored/' ~ host ~ '/broken"} 0')
+          - metrics is search('backup_store_newest_timestamp_seconds{client="client",backup="files"} [1-9]')
+          - metrics is search('backup_store_newest_timestamp_seconds{client="client",backup="broken"} 0')
+          - metrics is search('backup_store_quota_bytes{client="client"} 1000000')
+          - metrics is search('backup_store_used_bytes{client="client"} [1-9]')
+          - metrics is search('backup_last_success_timestamp_seconds{backup="stored/client/files"} [1-9]')
+          - metrics is search('backup_last_success_timestamp_seconds{backup="stored/client/broken"} 0')
           - metrics is not search('job=')
         fail_msg: "{{ metrics | string }}"
 
@@ -352,29 +410,36 @@
         name=$(ls {{ data }}/files/*.tar.zst.age | head -n 1 | xargs basename)
         rm {{ data }}/files/"$name"
         systemctl start --wait backup-offsite
-        test -f /srv/offsite/{{ inventory_hostname }}/files/"$name"
+        test -f /srv/offsite/client/files/"$name"
         test -z "$(find /srv/offsite -name '.partial-*' -o -name '*.verified')"
       args:
         executable: /bin/bash
       changed_when: true
 
-    # --- Removing a job ---------------------------------------------------------------------------
+    # The store is a client of itself: its job's metrics and the store's share one directory.
+    - name: A job named like the store's metrics keeps its own, beside the store's
+      ansible.builtin.shell: |
+        set -euo pipefail
+        systemctl start --wait backup@store
+        systemctl start --wait backup-store-metrics
+        systemctl start --wait backup-verify
+        grep -q 'backup_last_run_success{backup="store"} 1' {{ textfile }}/backup-job-store.prom
+        grep -q 'backup_store_used_bytes{client="store"}' {{ textfile }}/backup-store.prom
+        grep -q 'backup_last_run_success{backup="restore/store/store"} 1' {{ textfile }}/backup-restore.prom
+      args:
+        executable: /bin/bash
+      changed_when: false
 
+- name: Verify removing a job
+  hosts: client
+  become: true
+  gather_facts: false
+  tasks:
     - name: Apply the role without the broken job
       ansible.builtin.include_role:
         name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
       vars:
         backup_jobs: "{{ hostvars[inventory_hostname].backup_jobs | rejectattr('name', 'equalto', 'broken') | list }}"
-
-    - name: A job named like the store's metrics keeps its own, beside the store's
-      ansible.builtin.shell: |
-        set -euo pipefail
-        systemctl start --wait backup-store-metrics backup-verify
-        grep -q 'backup_last_run_success{backup="store"} 1' {{ textfile }}/backup-job-store.prom
-        grep -q 'backup_store_used_bytes' {{ textfile }}/backup-store.prom
-      args:
-        executable: /bin/bash
-      changed_when: false
 
     - name: The removed job leaves no timer, settings or metrics
       ansible.builtin.stat:
@@ -382,6 +447,6 @@
       loop:
         - /etc/systemd/system/backup-broken.timer
         - /etc/backup/jobs/broken.sh
-        - "{{ textfile }}/backup-job-broken.prom"
+        - /var/lib/monitoring/textfile/backup-job-broken.prom
       register: verify_removed
       failed_when: verify_removed.stat.exists

@@ -1,17 +1,22 @@
 ---
 - name: Prepare
-  hosts: all
+  hosts: hosts_under_test
   become: true
   gather_facts: false
   tasks:
-    - name: Create the data's and the off-site copy's directories
+    - name: Install shellcheck, for the installed scripts
+      ansible.builtin.apt:
+        name: shellcheck
+        state: present
+        update_cache: true
+
+    - name: Create the data's directory
       ansible.builtin.file:
-        path: "{{ item }}"
+        path: /srv/app/files
         state: directory
         owner: root
         group: root
         mode: "0755"
-      loop: [/srv/app/files, /srv/offsite]
 
     - name: Create the data the jobs back up
       ansible.builtin.copy:
@@ -25,3 +30,16 @@
         - {name: skipped.tmp, content: "excluded\n"}
       loop_control:
         label: "{{ item.name }}"
+
+- name: Prepare the store
+  hosts: store
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Create the off-site copy's directory
+      ansible.builtin.file:
+        path: /srv/offsite
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"

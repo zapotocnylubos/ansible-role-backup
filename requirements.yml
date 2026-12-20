@@ -1,5 +1,5 @@
 ---
-# The role itself needs no collection. Molecule's fleet scenario reaches its containers with this one.
+# The role itself needs no collection. Molecule reaches its test hosts, which are containers, with this one.
 collections:
   - name: community.docker
     version: 5.4.2

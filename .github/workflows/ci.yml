@@ -46,7 +46,12 @@ jobs:
           echo '{"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
           sudo systemctl restart docker
       - name: Run Molecule
-        run: molecule test --scenario-name ${{ matrix.scenario }}
-      - name: Show the backup units' journal
+        # Kept on failure, so the next step can show their journals; the runner is thrown away anyway.
+        run: molecule test --scenario-name ${{ matrix.scenario }} --destroy never
+      - name: Show the test hosts' journals of the backup units
         if: failure()
-        run: sudo journalctl -u 'backup*' -u ssh --no-pager -n 300
+        run: |
+          for host in $(docker ps --all --format '{{.Names}}' --filter name=backup-test-); do
+            echo "--- $host"
+            docker exec "$host" journalctl -u 'backup*' -u ssh --no-pager -n 300 || true
+          done

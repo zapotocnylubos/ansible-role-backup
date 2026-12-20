@@ -1,0 +1,41 @@
+---
+# Shared by the scenarios: each host a container on the scenario's network, at its own address.
+- name: Create
+  hosts: hosts_under_test
+  gather_facts: false
+  tasks:
+    - name: Create the network
+      delegate_to: localhost
+      run_once: true
+      ansible.builtin.command: docker network create --subnet {{ molecule_subnet }} {{ molecule_network }}
+      changed_when: true
+
+    # systemd as PID 1, the way a server runs; python3 and python3-apt for Ansible, as a cloud image has them.
+    # Privileged, for the units' sandboxing. The image's policy-rc.d, which stops packages from starting services, goes.
+    - name: Boot a container with systemd
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        docker run --detach --name {{ ansible_host }} --hostname {{ inventory_hostname }}
+        --network {{ molecule_network }} --ip {{ molecule_ip }}
+        --privileged --cgroupns=host --volume /sys/fs/cgroup:/sys/fs/cgroup:rw
+        --tmpfs /run --tmpfs /run/lock
+        {{ molecule_image }}
+        bash -c "rm -f /usr/sbin/policy-rc.d && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq
+        --no-install-recommends systemd systemd-sysv dbus python3 python3-apt sudo ca-certificates && exec /sbin/init"
+      changed_when: true
+
+    - name: Wait until systemd runs
+      delegate_to: localhost
+      ansible.builtin.command: docker exec {{ ansible_host }} systemctl is-system-running
+      register: create_systemd
+      until: create_systemd.stdout in ['running', 'degraded']
+      retries: 60
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Systemd is up
+      ansible.builtin.assert:
+        that:
+          - create_systemd.stdout in ['running', 'degraded']
+        fail_msg: "systemd did not come up: {{ create_systemd.stdout }} {{ create_systemd.stderr }}"

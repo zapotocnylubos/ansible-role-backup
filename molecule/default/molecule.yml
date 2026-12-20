@@ -1,6 +1,6 @@
 ---
-# Runs the role against the machine Molecule runs on, which must be disposable: a CI runner, or a throwaway VM.
-# The runner is the store, the verifier and a client at once.
+# Two hosts, each a Debian 13 container booted with systemd, on a network of their own: the store, which is also the
+# verifier and a client of itself, and a client that reaches it by its address there. Docker underneath.
 ansible:
   cfg:
     defaults:
@@ -12,19 +12,22 @@ ansible:
         - --diff
         - --inventory=${MOLECULE_SCENARIO_DIRECTORY}/inventory.yml
   playbooks:
+    create: create.yml
     prepare: prepare.yml
     converge: converge.yml
     verify: verify.yml
-    cleanup: cleanup.yml
+    destroy: destroy.yml
 
 scenario:
   name: default
   test_sequence:
-    - syntax
+    - destroy
+    - create
     - prepare
-    # Check mode on the fresh host, before anything is installed.
+    # Check mode on the fresh hosts, before anything is installed, and again on the converged ones.
     - check
     - converge
     - idempotence
+    - check
     - verify
-    - cleanup
+    - destroy

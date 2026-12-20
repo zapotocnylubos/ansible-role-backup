@@ -1,34 +1,47 @@
 ---
 all:
   vars:
+    molecule_network: backup-test-fleet
+    molecule_subnet: 10.89.111.0/24
+    molecule_store_ip: 10.89.111.10
     backup_secret: molecule-secret-not-for-production-0123456789
     molecule_keys: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/molecule/keys"
     backup_age_recipients:
       - "{{ lookup('ansible.builtin.file', molecule_keys ~ '/classic-offline.pub') }}"
       - "{{ lookup('ansible.builtin.file', molecule_keys ~ '/classic-verifier.pub') }}"
+    backup_store_host: "{{ molecule_store_ip }}"
   children:
-    store:
-      hosts:
-        runner:
-          ansible_connection: local
-          backup_store: true
-          backup_verifier: true
-          backup_store_host: 127.0.0.1
-          backup_age_identity: "{{ lookup('ansible.builtin.file', molecule_keys ~ '/classic-verifier.key') }}"
-    clients:
+    hosts_under_test:
       vars:
+        # On the group, not on all: the implicit localhost that delegated tasks run on must stay local.
         ansible_connection: community.docker.docker
-        backup_client: true
-        # The runner, as the containers reach it.
-        backup_store_host: host.docker.internal
-        backup_jobs:
-          - name: etc
-            paths: [/srv/data]
-            schedule: hourly
-      hosts:
-        debian12:
-          ansible_host: molecule-debian12
-          molecule_image: debian:bookworm
-        debian13:
-          ansible_host: molecule-debian13
-          molecule_image: debian:trixie
+      children:
+        store:
+          hosts:
+            backup:
+              ansible_host: backup-test-fleet-store
+              molecule_image: ubuntu:24.04
+              molecule_ip: "{{ molecule_store_ip }}"
+              backup_store: true
+              backup_verifier: true
+              backup_age_identity: "{{ lookup('ansible.builtin.file', molecule_keys ~ '/classic-verifier.key') }}"
+        clients:
+          vars:
+            backup_client: true
+            backup_jobs:
+              - name: etc
+                paths: [/srv/data]
+                schedule: hourly
+          hosts:
+            debian12:
+              ansible_host: backup-test-fleet-debian12
+              molecule_image: debian:12
+              molecule_ip: 10.89.111.21
+            debian13:
+              ansible_host: backup-test-fleet-debian13
+              molecule_image: debian:13
+              molecule_ip: 10.89.111.22
+            ubuntu2404:
+              ansible_host: backup-test-fleet-ubuntu2404
+              molecule_image: ubuntu:24.04
+              molecule_ip: 10.89.111.23
