@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.4 (2026-12-20)
+
+- Fix: a job's `schedule` that `systemd-analyze calendar` does not take is refused, naming the job, before the role
+  changes anything of the client, instead of failing after its timer is written. On a host that is also the store or
+  the verifier, their tasks run first, as before.
+- Docs: what to read and what to run again for each alert's `backup` label, and what `backup_store_used_bytes`
+  counts.
+- Tests: every timer is active with a next run, and a job's timer is seen to run it twice on its own.
+- The upgrade changes nothing on a running store or client beyond refusing a schedule systemd does not take.
+
 ## 1.0.3 (2026-12-20)
 
 - Docs: post-quantum keys come from `age-keygen -pq`. The README said `age-keygen` made them by default, so keys made

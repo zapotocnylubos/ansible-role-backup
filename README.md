@@ -46,7 +46,7 @@ monitoring and every backup proven restorable. From one server to a fleet.
 roles:
   - name: zapotocnylubos.backup
     src: git+https://github.com/zapotocnylubos/ansible-role-backup.git
-    version: v1.0.3
+    version: v1.0.4
 ```
 
 The role needs no collection.
@@ -144,7 +144,7 @@ Each is in [`defaults/main.yml`](defaults/main.yml) with a comment, and in
 | `exclude`       | tar patterns to leave out, such as `"*.tmp"`.                                              |
 | `command`       | Run first, as root, by bash with `-euo pipefail`; it writes what it dumps into `$BACKUP_DIR`, which lands in the archive under `dump/`. It cannot write `/usr`, `/boot` or `/etc`, and has its own `/tmp`. |
 | `restore_check` | A script on the controller (never on the server), run by the verifier on the restored files. |
-| `schedule`      | A systemd OnCalendar; `backup_schedule` (daily) if unset. Runs are spread by up to an hour.  |
+| `schedule`      | A systemd OnCalendar; `backup_schedule` (daily) if unset. Runs are spread by up to an hour. One that `systemd-analyze calendar` does not take is refused before the role changes anything of the client (on a host that is also the store or the verifier, their tasks run first). |
 
 A job needs `paths`, a `command`, or both. A job fails, and is reported, when its command, tar, zstd, age or the
 upload fails; only a run whose every step succeeded is kept. Files that change while tar reads them are kept as
@@ -234,8 +234,30 @@ can fail reports in its contract, `backup_last_run_success`, `backup_last_run_ti
 | `restore/<client>/<job>` | verifier | the newest backup does not restore, or there is none |
 | `store-retention`, `offsite` | store | the store's upkeep or the off-site copy fails |
 
+**When an alert fires**, the `backup` label says where to look and what to run again, as root:
+
+| `backup` label | Read, on | Run again, on |
+| --- | --- | --- |
+| `<job>` | `journalctl -u backup@<job>`, the client | `systemctl start --wait backup@<job>`, the client, once no run is in progress (below) |
+| `stored/<client>/<job>` | `journalctl -u backup@<job>`, the client: its run fails, or it is not scheduled (`systemctl list-timers 'backup-*'`) | `systemctl start --wait backup@<job>`, the client, once no run is in progress (below) |
+| `restore/<client>/<job>` | `journalctl -u backup-verify`, the verifier: no backup to check, or it does not restore | `systemctl start --wait backup-verify`, the verifier |
+| `store-retention` | `journalctl -u backup-store-retention`, the store | `systemctl start --wait backup-store-retention`, the store |
+| `offsite` | `journalctl -u backup-offsite`, the store | `systemctl start --wait backup-offsite`, the store |
+
+On a client, `systemctl start --wait` joins a run of the job still in progress instead of starting a new one, so
+look first: `systemctl list-units 'backup@*'` shows the runs in progress (`activating`), and
+`systemctl status backup@<job>` since when. A client's uploads go one at a time, so when several runs wait, the
+oldest is the one holding the upload; stop that one (`systemctl stop backup@<job>`) if it hangs, and the others go on.
+
+A run that succeeds clears its alert. When every `stored/` alert fires at once, the store's metrics have stopped:
+`journalctl -u backup-store-metrics` and `systemctl start --wait backup-store-metrics` on the store. A `stored/`
+alert while the client's own `<job>` reports success means a report the store did not see: treat the client as
+taken over (see [Good to know](#good-to-know)).
+
 The store also reports `backup_store_newest_timestamp_seconds`, `backup_store_bytes` and `backup_store_files` per
 `client` and `backup`, and `backup_store_used_bytes` and `backup_store_quota_bytes` per `client`, for dashboards.
+`backup_store_used_bytes` counts what the quota counts: the apparent size of everything in the client's directory on
+the store, its backups, uploads not yet committed and the directories themselves.
 A client's own report says a run succeeded; the store's says the backup arrived, which a compromised client cannot
 fake.
 
@@ -309,10 +331,14 @@ reaches it by its address on the network, with post-quantum keys. It tests that:
   once; a job's working directory is root's alone;
 - the verifier restores the good jobs and fails the ones without a backup, without restoring a setuid file as one
   or letting a check that reads stdin swallow the others; a damaged backup fails its check and a passing one is
-  marked verified; a backup that expands past its limit fails its check; a check that finds the wrong content fails;
+  marked verified, and the verifier's journal names the one that does not restore; a backup that expands past its
+  limit fails its check; a check that finds the wrong content fails;
 - retention keeps a job's newest verified backup and its newest few and removes the rest, stale uploads and the
   backups of a job no longer configured; the store reports each client's usage and each job's newest backup;
   the off-site copy keeps what the store deletes; a job named like the store's metrics keeps its own beside them;
+- every timer the role writes is enabled, active and has its next run, and a job's timer runs it on its own, again
+  and again;
+- a job whose schedule `systemd-analyze calendar` does not take is refused, naming it, before anything changes;
 - a removed job leaves no timer, settings or metrics.
 
 `fleet` has a store and verifier on Ubuntu 24.04 and clients on Debian 12, Debian 13 and Ubuntu 24.04, with classic

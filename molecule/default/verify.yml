@@ -300,6 +300,8 @@
         systemctl start --wait backup-verify
         rm -f "$damaged"
         grep -qx 'backup_last_run_success{backup="{{ restore }}/files"} 0' {{ textfile }}/backup-restore.prom
+        # Where the README sends someone the alert woke.
+        journalctl -u backup-verify --no-pager | grep -q 'client/files/29991231T235959Z.tar.zst.age does NOT restore'
         systemctl start --wait backup-verify
       args:
         executable: /bin/bash
@@ -429,6 +431,119 @@
       args:
         executable: /bin/bash
       changed_when: false
+
+- name: Verify the timers
+  hosts: hosts_under_test
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Every timer the role wrote is active and has its next run
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for file in /etc/systemd/system/backup-*.timer; do
+          timer=$(basename "$file")
+          test "$(systemctl show -P ActiveState "$timer")" = active
+          test -n "$(systemctl show -P NextElapseUSecRealtime "$timer")"
+          systemctl is-enabled -q "$timer"
+        done
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+- name: Verify that a job's timer keeps running it
+  hosts: client
+  become: true
+  gather_facts: false
+  vars:
+    metrics: /var/lib/monitoring/textfile/backup-job-files.prom
+    dropin: /etc/systemd/system/backup-files.timer.d
+  tasks:
+    - name: Create the timer's drop-in directory
+      ansible.builtin.file:
+        path: "{{ dropin }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # Every 20 seconds instead of daily, so the timer is seen to fire, and fire again.
+    - name: Make the files job's timer fire every 20 seconds
+      ansible.builtin.copy:
+        content: |
+          [Timer]
+          OnCalendar=
+          OnCalendar=*:*:0/20
+          RandomizedDelaySec=0
+          AccuracySec=1s
+        dest: "{{ dropin }}/test.conf"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Load the timer's new schedule  # noqa: command-instead-of-module
+      ansible.builtin.shell: systemctl daemon-reload && systemctl restart backup-files.timer
+      changed_when: true
+
+    - name: The timer runs the job on its own, twice
+      ansible.builtin.shell: |
+        set -euo pipefail
+        last() { awk '/^backup_last_run_timestamp_seconds/ { print $2 }' {{ metrics }}; }
+        success() { grep -qx 'backup_last_run_success{backup="files"} 1' {{ metrics }}; }
+        seen=$(last)
+        for run in 1 2; do
+          for _ in $(seq 90); do
+            [[ $(last) -gt $seen ]] && break
+            sleep 1
+          done
+          [[ $(last) -gt $seen ]]
+          success
+          seen=$(last)
+        done
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Remove the test's schedule
+      ansible.builtin.file:
+        path: "{{ dropin }}"
+        state: absent
+
+    - name: Load the timer's own schedule again  # noqa: command-instead-of-module
+      ansible.builtin.shell: systemctl daemon-reload && systemctl restart backup-files.timer
+      changed_when: true
+
+- name: Verify refusing a schedule
+  hosts: client
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Apply the role with a job whose schedule systemd does not take
+      block:
+        - name: Apply the role with a misspelt schedule
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            backup_jobs: "{{ hostvars[inventory_hostname].backup_jobs + [{'name': 'typo', 'paths': ['/srv/app/files'], 'schedule': 'dayly'}] }}"
+
+        - name: The role should have refused the schedule
+          ansible.builtin.fail:
+            msg: The role took the schedule dayly.
+      rescue:
+        - name: The refusal names the variable and the job
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.msg is search('backup_jobs')
+              - ansible_failed_result.msg is search('typo')
+            fail_msg: "{{ ansible_failed_result.msg | default(ansible_failed_result) }}"
+
+    - name: The refused job left nothing behind
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/systemd/system/backup-typo.timer
+        - /etc/backup/jobs/typo.sh
+      register: verify_typo
+      failed_when: verify_typo.stat.exists
 
 - name: Verify removing a job
   hosts: client

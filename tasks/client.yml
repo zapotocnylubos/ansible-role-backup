@@ -30,6 +30,32 @@
       restore_check and schedule{{ (' (unknown: ' ~ unknown_keys | join(', ') ~ ')') if unknown_keys else '' }}.
     quiet: true
 
+# systemd's own parser, so a schedule it would not take is refused before any timer is written.
+- name: Read each job's schedule as systemd does
+  ansible.builtin.command:
+    argv: [systemd-analyze, calendar, "{{ item.schedule | default(backup_schedule) | string }}"]
+  loop: "{{ backup_jobs }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: backup_schedule_checks
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check each job's schedule
+  vars:
+    bad: >-
+      {{ backup_schedule_checks.results | rejectattr('rc', 'equalto', 0)
+         | map(attribute='item') | map(attribute='name') | list }}
+  ansible.builtin.assert:
+    that:
+      - bad | length == 0
+    fail_msg: >-
+      With backup_client: a job's schedule in backup_jobs (or backup_schedule, for jobs without one) must be a
+      systemd OnCalendar that `systemd-analyze calendar` accepts; it does not take the schedule of
+      {{ bad | join(', ') }}.
+    quiet: true
+
 - name: Install what a backup run needs
   ansible.builtin.apt:
     name:
