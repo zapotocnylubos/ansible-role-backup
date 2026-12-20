@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3 (2026-12-20)
+
+- Docs: post-quantum keys come from `age-keygen -pq`. The README said `age-keygen` made them by default, so keys made
+  as it said were classic X25519 ones, which the role takes too but which do not protect against decryption later.
+
 ## 1.0.2 (2026-12-18)
 
 - Docs: one wording for the size of a setup, from one server to a fleet.

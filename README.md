@@ -40,9 +40,11 @@ simple and robust, at the cost of storage (see [Sizing](#sizing)).
 
 - Debian 12 or 13, or Ubuntu 24.04, on every host. No Docker.
 - The store reachable from every client and the verifier on SSH, over a VPN or an allowed address.
-- age keys, made once with `age-keygen` from [age 1.3 or newer](https://github.com/FiloSottile/age/releases),
-  which makes post-quantum keys by default (distributions ship older versions that cannot read them): one kept
-  offline, for disasters, and one for the verifier.
+- age keys, made once with `age-keygen -pq` from [age 1.3 or newer](https://github.com/FiloSottile/age/releases):
+  one kept offline, for disasters, and one for the verifier. `-pq` makes post-quantum keys (`age1pq1...`), which
+  backups kept for months want against decryption later; without it `age-keygen` makes classic X25519 keys
+  (`age1...`), which the role takes too, but not mixed with post-quantum ones. Distributions may ship an age older
+  than 1.3, which has no `-pq`.
 
 ## Install
 
@@ -51,7 +53,7 @@ simple and robust, at the cost of storage (see [Sizing](#sizing)).
 roles:
   - name: zapotocnylubos.backup
     src: git+https://github.com/zapotocnylubos/ansible-role-backup.git
-    version: v1.0.2
+    version: v1.0.3
 ```
 
 The role needs no collection.
@@ -66,7 +68,7 @@ read every client's jobs through `hostvars`, so applying with `--limit` still kn
 backup_client: true
 backup_secret: "{{ vault_backup_secret }}"   # openssl rand -hex 32
 backup_age_recipients:
-  - age1pq1...   # the offline key: age-keygen -o offline.key, then keep the file off every server
+  - age1pq1...   # the offline key: age-keygen -pq -o offline.key, then keep the file off every server
   - age1pq1...   # the verifier's key
 ```
 
