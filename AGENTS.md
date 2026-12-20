@@ -53,6 +53,11 @@ own, never in passing inside another change.
 - Every service: an explicit non-root `user:` (root needs a reason written in the README), `cap_drop: ALL` with only
   what it needs added back, `no-new-privileges`, `read_only` where the image allows it, a memory limit and capped
   logs, and a healthcheck, or, where the image has no tool for one, a check the role makes, said in a comment.
+- The user is the image's own non-root user, or `65534` when it has none; services that share files run as one uid.
+  On a network of its own a container's non-root process binds any port, ports below 1024 included (Docker sets
+  `net.ipv4.ip_unprivileged_port_start=0`), so ports inside stay as they are and need no `NET_BIND_SERVICE`.
+- Files a service writes belong to its user, also on a fresh install, whose new volume Docker makes root's. Moving
+  existing files to a new owner is done with the service stopped, so nothing it writes meanwhile stays root's.
 - Only a service clients reach from anywhere (a proxy, a VPN or tunnel endpoint) publishes on every address; any other
   port names its address, metrics `127.0.0.1`. A port variable set empty publishes nothing, so the service can sit
   behind another proxy.
@@ -60,8 +65,9 @@ own, never in passing inside another change.
   joins no other stack's network. Another stack's service is named by its container, `<stack>-<service>-1`: a service
   name can resolve to either of two stacks.
 - Secrets only as files mounted through Compose `secrets`, never in `environment`.
-- Settings read only at start: their hash is a label in the compose file, so Compose recreates the service on a change,
-  also on the run after one that failed, with `recreate` left on `auto`, so a rotated secret recreates it too.
+- Settings read only at start: their hash is a label in the compose file, so Compose recreates exactly the service
+  concerned on a change, also on the run after one that failed. `recreate` stays `auto`, so compose_app recreates the
+  stack for a rotated secret; or `never` when the labels also cover every secret and file the services mount.
 - Settings a service reloads: checked by the service itself before they replace the ones in force, and a reload that a
   run did not finish is done by the next.
 - A change that moves state (a volume, a directory, a network) carries it over on upgrade, removes the old only when
@@ -87,8 +93,8 @@ own, never in passing inside another change.
   stable, and the other platforms of `meta/main.yml` where it matters), Docker inside when the role needs it, and
   beside it whatever the role talks to. Its containers, networks and volumes are named `<name>-test-*`, after the
   repository with hyphens.
-- Idempotence is a step of the sequence. Check mode is tested on a fresh host and on a converged one, by the `check`
-  step or in `verify.yml`.
+- The sequence is `destroy, create, prepare, check, converge, idempotence, check, verify, destroy`: check mode on a
+  fresh host and on a converged one.
 - `verify.yml` tests what the README promises, refusals included, and the upgrade from the last release when state
   moves.
 - A change to how roles combine is also tested end to end, with the roles deployed together on one host.

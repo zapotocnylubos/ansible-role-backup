@@ -2,3 +2,4 @@
 .ansible/
 __pycache__/
 *.retry
+CLAUDE.local.md
