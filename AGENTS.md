@@ -13,9 +13,8 @@ own, never in passing inside another change.
   `requirements-dev.txt` (compiled by uv from `requirements-dev.in`), and installs the collections and roles of
   `requirements.yml` into `.ansible/`.
 - Lint: `.venv/bin/yamllint .` and `.venv/bin/ansible-lint` (production profile). Test: `.venv/bin/molecule test`.
-- **Read `molecule/default/molecule.yml` before running Molecule.** Most scenarios run their hosts as containers,
-  but some run the role against the machine Molecule runs on, as its comment says: run those only in CI or on a
-  throwaway machine, never on a workstation or a shared server.
+- Every Molecule scenario runs its hosts as containers (privileged, with Docker inside where the role needs it), so it
+  needs Docker and changes nothing on the machine it runs on beyond its own containers, networks and volumes.
 - CI (`.github/workflows/ci.yml`): a lint job and a Molecule job on a pinned Ubuntu runner, actions pinned by commit
   with the version in a comment. `release.yml` publishes a pushed tag.
 - Scripts of the role's own live in `bin/`.
@@ -91,8 +90,8 @@ own, never in passing inside another change.
 
 - Molecule's default scenario in `molecule/default/`: a host booted with systemd in a container (the current Debian
   stable, and the other platforms of `meta/main.yml` where it matters), Docker inside when the role needs it, and
-  beside it whatever the role talks to. Its containers, networks and volumes are named `<name>-test-*`, after the
-  repository with hyphens.
+  beside it whatever the role talks to. Its containers and networks are named `<name>-test` or `<name>-test-*`,
+  after the repository with hyphens.
 - The sequence is `destroy, create, prepare, check, converge, idempotence, check, verify, destroy`: check mode on a
   fresh host and on a converged one.
 - `verify.yml` tests what the README promises, refusals included, and the upgrade from the last release when state
