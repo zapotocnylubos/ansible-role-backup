@@ -32,6 +32,11 @@ all:
               - name: etc
                 paths: [/srv/data]
                 schedule: hourly
+              # Slow, so that a job started beside it waits for it.
+              - name: slow
+                paths: [/srv/data]
+                command: sleep 10 && uname -n > "$BACKUP_DIR/host.txt"
+                schedule: hourly
           hosts:
             debian12:
               ansible_host: backup-test-fleet-debian12

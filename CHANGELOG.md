@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.5 (2026-12-21)
+
+- Fix: a job no longer fails because another job of the same client uploads for more than an hour. A client's jobs
+  now run one at a time on the client: a job started while another runs waits for it, however long it takes, and its
+  journal names the job it waits for. Until now it failed after an hour of waiting on the store.
+- A run that hangs keeps the jobs behind it waiting, so they fire BackupMissed instead of BackupFailed after an hour;
+  `systemctl stop backup@<job>` on the hung one lets them go on.
+- Docs: a client's jobs must fit between their schedules together; what to do when a run hangs; a job run by hand may
+  wait behind another.
+- The upgrade changes the client's run script only; a run in progress finishes as before. The store and what it
+  accepts are unchanged, so clients and the store can be upgraded in any order, and nothing needs doing.
+
 ## 1.0.4 (2026-12-20)
 
 - Fix: a job's `schedule` that `systemd-analyze calendar` does not take is refused, naming the job, before the role

@@ -1,8 +1,8 @@
 #!/bin/bash
 # {{ ansible_managed }}
 # Runs one backup job: its command fills $BACKUP_DIR, then the paths and $BACKUP_DIR are tarred, compressed,
-# encrypted to the recipients and sent to the store, which keeps it only when every step succeeded. Started by
-# backup@<job>.service; by hand: systemctl start --wait backup@<job>.
+# encrypted to the recipients and sent to the store, which keeps it only when every step succeeded. A client's jobs
+# run one at a time. Started by backup@<job>.service; by hand: systemctl start --wait backup@<job>.
 set -euo pipefail
 
 job=${1:?usage: run <job>}
@@ -16,6 +16,27 @@ source "/etc/backup/jobs/$job.sh" # PATHS, EXCLUDES, COMMAND
 
 # shellcheck source=/usr/local/lib/backup/metrics.sh
 source {{ _backup_lib }}/metrics.sh
+
+# The client's jobs run one at a time, each waiting for the one before it however long it takes: at most one dump
+# in the clear, and no upload of this client waits on the store's lock. The lock goes with the run's last process,
+# when it ends or is stopped; fd 8 is closed for every child, so none keeps it. Root's alone, so no local user can
+# take it. The holder writes its job's name beside it, for the runs waiting behind it to say: most likely the one
+# holding it, as a run that just took it may not have written its own yet.
+lock=/var/lib/backup/upload.lock
+holder=/var/lib/backup/upload.job
+# Root's, as systemd's StateDirectory makes it, for a run by hand before any of the service.
+[[ -d /var/lib/backup ]] || install -d -m 0755 /var/lib/backup
+umask_was=$(umask)
+umask 077
+exec 8>>"$lock"
+if ! flock -n 8; then
+  other=$(cat "$holder" 2>/dev/null) || true
+  echo "backup: waiting for backup@${other:-<unknown>}, another job of this client, to finish"
+  flock 8
+fi
+echo "$job" >"$holder"
+umask "$umask_was"
+
 export BACKUP_DIR=/var/lib/backup/$job/dump
 started=$(date +%s)
 size=0
@@ -38,7 +59,7 @@ rm -rf "$BACKUP_DIR"
 mkdir -p "$BACKUP_DIR"
 if [[ -n $COMMAND ]]; then
   echo "backup: running $COMMAND"
-  bash -euo pipefail -c "$COMMAND"
+  bash -euo pipefail -c "$COMMAND" 8>&-
 fi
 
 # What the command wrote appears in the archive under dump/, the paths under their own names.
@@ -55,9 +76,15 @@ archive() {
 }
 
 # The store answers "<id> <bytes>"; only a run whose every step succeeded is committed.
-answer=$(archive | zstd -q -T0 -3 | {{ _backup_age }} -R /etc/backup/recipients.txt | store put "$job")
+answer=$(
+  exec 8>&-
+  archive | zstd -q -T0 -3 | {{ _backup_age }} -R /etc/backup/recipients.txt | store put "$job"
+)
 read -r id bytes <<<"$answer"
-name=$(store commit "$job" "$id")
+name=$(
+  exec 8>&-
+  store commit "$job" "$id"
+)
 size=$bytes
 echo "backup: stored $name ($bytes bytes)"
 trap - EXIT

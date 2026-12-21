@@ -4,12 +4,27 @@
   become: true
   gather_facts: false
   tasks:
-    - name: Run the job  # noqa: command-instead-of-module
-      ansible.builtin.command: systemctl start --wait backup@etc
+    # Started together, as their timers may: the second waits for the first, and both succeed.
+    - name: Run both jobs at once  # noqa: command-instead-of-module
+      ansible.builtin.shell: |
+        set -euo pipefail
+        since=$(date '+%Y-%m-%d %H:%M:%S')
+        sleep 1
+        said() { journalctl -u "backup@$1" --since "$since" --no-pager | grep -q "$2"; }
+        systemctl start --no-block backup@slow
+        for _ in $(seq 60); do said slow 'backup: running sleep' && break; sleep 1; done
+        said slow 'backup: running sleep'
+        systemctl start --wait backup@etc
+        said etc 'waiting for backup@slow, another job of this client, to finish'
+        for _ in $(seq 60); do [[ $(systemctl show -P ActiveState backup@slow) != activating ]] && break; sleep 1; done
+        [[ $(systemctl show -P ActiveState backup@slow) != activating ]]
+      args:
+        executable: /bin/bash
       changed_when: true
 
-    - name: The job reports success
-      ansible.builtin.command: grep -qx 'backup_last_run_success{backup="etc"} 1' /var/lib/monitoring/textfile/backup-job-etc.prom
+    - name: Both jobs report success
+      ansible.builtin.command: grep -qx 'backup_last_run_success{backup="{{ item }}"} 1' /var/lib/monitoring/textfile/backup-job-{{ item }}.prom
+      loop: [etc, slow]
       changed_when: false
 
     # A client holds public keys only, so it cannot read its own older backups.
@@ -36,7 +51,9 @@
       ansible.builtin.shell: |
         set -euo pipefail
         for client in debian12 debian13 ubuntu2404; do
-          test -n "$(find /srv/backup/data/$client/etc -name '*.tar.zst.age')"
+          for job in etc slow; do
+            test -n "$(find /srv/backup/data/$client/$job -name '*.tar.zst.age')"
+          done
         done
         test "$(ls /srv/backup/data | sort | tr '\n' ' ')" = 'debian12 debian13 ubuntu2404 '
       args:
@@ -51,8 +68,10 @@
       ansible.builtin.shell: |
         set -euo pipefail
         for client in debian12 debian13 ubuntu2404; do
-          grep -qx "backup_last_run_success{backup=\"restore/$client/etc\"} 1" \
-            /var/lib/monitoring/textfile/backup-restore.prom
+          for job in etc slow; do
+            grep -qx "backup_last_run_success{backup=\"restore/$client/$job\"} 1" \
+              /var/lib/monitoring/textfile/backup-restore.prom
+          done
         done
       args:
         executable: /bin/bash
@@ -63,6 +82,7 @@
         set -euo pipefail
         for client in debian12 debian13 ubuntu2404; do
           backup-fetch "$client" etc | tar -xO srv/data/name.txt | grep -qx "$client"
+          backup-fetch "$client" slow | tar -xO dump/host.txt | grep -qx "$client"
         done
       args:
         executable: /bin/bash

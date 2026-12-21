@@ -512,6 +512,127 @@
       ansible.builtin.shell: systemctl daemon-reload && systemctl restart backup-files.timer
       changed_when: true
 
+# Two of a client's jobs started together, as their timers may: the second waits for the first, however long it
+# runs, and both succeed; a run that hangs is stopped, and the one waiting goes on.
+- name: Verify that a client's jobs run one at a time
+  hosts: client
+  become: true
+  gather_facts: false
+  vars:
+    data: /srv/backup/data/{{ inventory_hostname }}
+    textfile: /var/lib/monitoring/textfile
+    # Shell functions for the tests below: wait for a line in a job's journal since the test began, or for its run.
+    helpers: |
+      set -euo pipefail
+      since=$(date '+%Y-%m-%d %H:%M:%S')
+      sleep 1
+      said() { journalctl -u "backup@$1" --since "$since" --no-pager | grep -q "$2"; }
+      until_said() { for _ in $(seq 60); do said "$@" && return; sleep 1; done; said "$@"; }
+      running() { [[ $(systemctl show -P ActiveState "backup@$1") == activating ]]; }
+      until_done() { for _ in $(seq 120); do running "$1" || return 0; sleep 1; done; return 1; }
+      ok() { grep -qx "backup_last_run_success{backup=\"$1\"} 1" "{{ textfile }}/backup-job-$1.prom"; }
+  tasks:
+    - name: Count the stored backups of both jobs before
+      delegate_to: store
+      ansible.builtin.shell: set -o pipefail; find {{ data }}/files {{ data }}/db -name '*.tar.zst.age' | wc -l
+      args:
+        executable: /bin/bash
+      register: verify_before_serial
+      changed_when: false
+
+    - name: Make the db job's command slow
+      ansible.builtin.shell: |
+        cp /etc/backup/jobs/db.sh /tmp/db.sh.saved
+        echo 'COMMAND="sleep 15 && $COMMAND"' >> /etc/backup/jobs/db.sh
+      changed_when: true
+
+    - name: A job started while another runs waits for it, and both succeed  # noqa: command-instead-of-module
+      ansible.builtin.shell: |
+        {{ helpers }}
+        systemctl start --no-block backup@db
+        until_said db 'backup: running sleep'
+        systemctl start --no-block backup@files
+        until_said files 'waiting for backup@db, another job of this client, to finish'
+        until_done db
+        until_done files
+        ok db
+        ok files
+        said files 'backup: stored'
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Both jobs are stored
+      delegate_to: store
+      ansible.builtin.shell: set -o pipefail; find {{ data }}/files {{ data }}/db -name '*.tar.zst.age' | wc -l
+      args:
+        executable: /bin/bash
+      register: verify_after_serial
+      changed_when: false
+      failed_when: verify_after_serial.stdout | int != verify_before_serial.stdout | int + 2
+
+    - name: Make the db job's command hang
+      ansible.builtin.shell: |
+        cp /tmp/db.sh.saved /etc/backup/jobs/db.sh
+        echo 'COMMAND="sleep 600"' >> /etc/backup/jobs/db.sh
+      changed_when: true
+
+    - name: Stopping a run that hangs lets the one waiting behind it go on  # noqa: command-instead-of-module
+      ansible.builtin.shell: |
+        {{ helpers }}
+        systemctl start --no-block backup@db
+        until_said db 'backup: running sleep 600'
+        systemctl start --no-block backup@files
+        until_said files 'waiting for backup@db'
+        sleep 5
+        running files
+        systemctl stop backup@db
+        until_done files
+        ok files
+        said files 'backup: stored'
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Give the db job its own command back, and run it  # noqa: command-instead-of-module
+      ansible.builtin.shell: |
+        set -eu
+        cp /tmp/db.sh.saved /etc/backup/jobs/db.sh
+        rm /tmp/db.sh.saved
+        systemctl start --wait backup@db
+      changed_when: true
+
+    - name: Read the lock, the name of the job holding it, and their directory
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: [/var/lib/backup/upload.lock, /var/lib/backup/upload.job, /var/lib/backup]
+      register: verify_lock
+
+    - name: The lock that keeps one run at a time, and the name beside it, are root's alone
+      vars:
+        stats: "{{ verify_lock.results | map(attribute='stat') | list }}"
+      ansible.builtin.assert:
+        that:
+          - stats | selectattr('exists') | list | length == 3
+          - stats[0].mode == '0600' and stats[1].mode == '0600'
+          - stats | map(attribute='pw_name') | unique | list == ['root']
+          - stats | map(attribute='gr_name') | unique | list == ['root']
+          - not stats[2].woth and not stats[2].wgrp
+        fail_msg: "{{ stats | to_json }}"
+
+    # By hand on a client where no run has made /var/lib/backup yet.
+    - name: A job run by hand on a fresh client makes the directory of the lock itself
+      ansible.builtin.shell: |
+        set -euo pipefail
+        mv /var/lib/backup /var/lib/backup.saved
+        trap 'rm -rf /var/lib/backup; mv /var/lib/backup.saved /var/lib/backup' EXIT
+        /usr/local/lib/backup/run files
+        test "$(stat -c '%a %U %G' /var/lib/backup)" = '755 root root'
+        test "$(stat -c '%a %U %G' /var/lib/backup/upload.lock)" = '600 root root'
+      args:
+        executable: /bin/bash
+      changed_when: true
+
 - name: Verify refusing a schedule
   hosts: client
   become: true

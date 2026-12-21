@@ -46,7 +46,7 @@ monitoring and every backup proven restorable. From one server to a fleet.
 roles:
   - name: zapotocnylubos.backup
     src: git+https://github.com/zapotocnylubos/ansible-role-backup.git
-    version: v1.0.4
+    version: v1.0.5
 ```
 
 The role needs no collection.
@@ -197,9 +197,10 @@ wipe the copy either, and set the provider's own lifecycle rule to expire old fi
   and `no_check_bucket: true` in `backup_offsite` so that rclone does not try to create the bucket.
 
 **Quotas.** `backup_quota` on the store applies to every client; a client's own `backup_quota` overrides it. The
-store refuses an upload that would go over, and the run fails and is reported. A client's uploads go one at a time,
-so parallel ones cannot share out its quota, and an upload that never finished counts for up to an hour. The store
-also refuses uploads of jobs the inventory does not list for the client, and uploads too small to be a backup.
+store refuses an upload that would go over, and the run fails and is reported. A client's jobs run one at a time, and
+the store takes one upload of a client at a time, so parallel ones cannot share out its quota; an upload that never
+finished counts for up to an hour. The store also refuses uploads of jobs the inventory does not list for the client,
+and uploads too small to be a backup.
 
 **A large dataset.** Every run is a full archive, so big, slowly changing data may want a weekly `schedule`. The
 monitoring role's BackupMissed expects a success every day (`monitoring_backup_max_age`, 26 hours, one value for
@@ -246,8 +247,12 @@ can fail reports in its contract, `backup_last_run_success`, `backup_last_run_ti
 
 On a client, `systemctl start --wait` joins a run of the job still in progress instead of starting a new one, so
 look first: `systemctl list-units 'backup@*'` shows the runs in progress (`activating`), and
-`systemctl status backup@<job>` since when. A client's uploads go one at a time, so when several runs wait, the
-oldest is the one holding the upload; stop that one (`systemctl stop backup@<job>`) if it hangs, and the others go on.
+`systemctl status backup@<job>` since when. A client's jobs run one at a time, in no set order, and a run that waits
+names in its journal the job that most likely holds it (it can name one that just finished):
+`waiting for backup@<job>, another job of this client, to finish`. A run that hangs
+keeps the ones behind it waiting, so their alert is BackupMissed rather than BackupFailed: stop it
+(`systemctl stop backup@<job>`), and the ones that waited go on and clear their alerts when they succeed; then run the
+stopped one again.
 
 A run that succeeds clears its alert. When every `stored/` alert fires at once, the store's metrics have stopped:
 `journalctl -u backup-store-metrics` and `systemctl start --wait backup-store-metrics` on the store. A `stored/`
@@ -265,7 +270,8 @@ fake.
 
 The store holds about *size × retention days ÷ days between runs* per job: 10 GB daily for 30 days is 300 GB, and
 the same off-site. The verifier downloads each job's newest backup every day. The role suits jobs of up to tens of
-gigabytes; larger, slowly changing data wants a weekly schedule.
+gigabytes; larger, slowly changing data wants a weekly schedule. A client's jobs run one at a time, each waiting for
+the one before it however long that takes, so together they must fit between their schedules.
 
 ## Good to know
 
@@ -286,7 +292,9 @@ gigabytes; larger, slowly changing data wants a weekly schedule.
 - **Turning a part off** (`backup_client: false` and so on) leaves what it installed in place; remove its timers by
   hand.
 - **A job's dump** is in the clear in `/var/lib/backup/<job>` while it runs, readable by root only, and removed
-  when the run ends.
+  when the run ends. Since a client's jobs run one at a time, there is at most one.
+- **A job run by hand** (`systemctl start --wait backup@<job>`) waits for any other job of the client that runs:
+  `systemctl list-units 'backup@*'` shows it, and `journalctl -u backup@<job>` says which one it waits for.
 
 ## Why not restic, borg or kopia
 
@@ -329,6 +337,9 @@ reaches it by its address on the network, with post-quantum keys. It tests that:
   an upload cut off midway is never kept; the store refuses a job the client does not have and an upload too small
   to be a backup; parallel uploads cannot share out the quota; committing an upload that does not exist fails at
   once; a job's working directory is root's alone;
+- two jobs started together run one after the other, the second's journal naming the first, and both are stored;
+  stopping a run that hangs lets the one waiting behind it go on; the lock that keeps one run at a time is root's
+  alone;
 - the verifier restores the good jobs and fails the ones without a backup, without restoring a setuid file as one
   or letting a check that reads stdin swallow the others; a damaged backup fails its check and a passing one is
   marked verified, and the verifier's journal names the one that does not restore; a backup that expands past its
@@ -342,8 +353,9 @@ reaches it by its address on the network, with post-quantum keys. It tests that:
 - a removed job leaves no timer, settings or metrics.
 
 `fleet` has a store and verifier on Ubuntu 24.04 and clients on Debian 12, Debian 13 and Ubuntu 24.04, with classic
-keys. It tests that each client's backups are stored under its own name and hold its own files, and restore on the
-verifier; that no client holds an identity; and that a client's key may only add backups.
+keys. It tests that two jobs of a client started together both succeed, one waiting for the other; that each
+client's backups are stored under its own name and hold its own files, and restore on the verifier; that no client
+holds an identity; and that a client's key may only add backups.
 
 ## License
 
