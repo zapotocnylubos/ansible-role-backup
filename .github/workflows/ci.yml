@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+    # Docs change nothing the lint or the tests read. A pull request always runs, so its checks never stay pending.
+    paths-ignore:
+      - "**.md"
   pull_request:
   workflow_dispatch:
 
